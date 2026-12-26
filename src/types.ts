@@ -1,0 +1,212 @@
+export type IndexerProtocol = 'newznab' | 'torznab';
+export type DownloadProtocol = 'usenet' | 'torrent';
+export type MediaType = 'movie' | 'tv' | 'other';
+
+export type QueueStatus =
+  | 'queued'
+  | 'downloading'
+  | 'moving'
+  | 'copying'
+  | 'seeding'
+  | 'completed'
+  | 'failed'
+  | 'retrying'
+  | 'blocked';
+
+export type SeedStatus = 'none' | 'seeding' | 'ratio_met' | 'time_met' | 'cleared';
+export type SeedGateMode = 'all' | 'any';
+
+export interface IndexerConfig {
+  id: string;
+  name: string;
+  url: string;
+  apiKey: string;
+  protocol: IndexerProtocol;
+  enabled: boolean;
+  priority: number;
+  rssOnly?: boolean;
+  rssUrl?: string;
+  notes?: string;
+}
+
+export interface NZBGetConfig {
+  url: string;
+  username: string;
+  password: string;
+  category: string;
+}
+
+export interface QBittorrentConfig {
+  enabled: boolean;
+  url: string;
+  username: string;
+  password: string;
+  category: string;
+  minSeedRatio: number;
+  minSeedTimeHours: number;
+  seedGateMode?: SeedGateMode;
+}
+
+export interface RcloneConfig {
+  remoteName: string;
+  remotePath: string;
+  localStagingDir: string;
+  dryRun: boolean;
+  transfers: number;
+  bwLimit?: string;
+}
+
+export interface EngineConfig {
+  usenet: {
+    enabled: boolean;
+    nzbget: NZBGetConfig;
+  };
+  torrent: {
+    enabled: boolean;
+    qbittorrent: QBittorrentConfig;
+  };
+  indexers: IndexerConfig[];
+  rclone: RcloneConfig;
+}
+
+export interface QueueItem {
+  id: number;
+  title: string;
+  media_type: MediaType;
+  indexer_name: string;
+  release_guid: string;
+  download_url: string;
+  size_bytes: number;
+  protocol: DownloadProtocol;
+  client_id: string | null;
+  status: QueueStatus;
+  seed_status: SeedStatus;
+  seed_ratio: number;
+  seed_time_seconds: number;
+  progress: number;
+  local_path: string | null;
+  vault_path: string | null;
+  rclone_command: string | null;
+  retry_count: number;
+  max_retries: number;
+  error_message: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface BlocklistItem {
+  id: number;
+  release_guid: string;
+  title: string;
+  protocol: DownloadProtocol;
+  indexer_name: string;
+  reason: string;
+  created_at: string;
+}
+
+export interface ActivityLogItem {
+  id: number;
+  queue_id: number | null;
+  level: 'info' | 'warn' | 'error';
+  component: 'indexer' | 'nzbget' | 'qbittorrent' | 'mover' | 'queue';
+  message: string;
+  created_at: string;
+}
+
+export interface IndexerRelease {
+  guid: string;
+  title: string;
+  protocol: DownloadProtocol;
+  indexerId: string;
+  indexerName: string;
+  indexerPriority: number;
+  downloadUrl: string;
+  infoHash?: string;
+  sizeBytes: number;
+  pubDate: string;
+  seeders?: number;
+  leechers?: number;
+  category: string;
+  mediaType: MediaType;
+  isBlocked: boolean;
+}
+
+export interface IndexerSearchResponse {
+  results: IndexerRelease[];
+  indexerStatus: Array<{
+    id: string;
+    name: string;
+    protocol: IndexerProtocol;
+    status: 'ok' | 'skipped' | 'error';
+    count: number;
+    message?: string;
+  }>;
+}
+
+export type LibraryMediaType = 'movie' | 'tv';
+export type LibraryStatus =
+  | 'available'
+  | 'downloading'
+  | 'seeding'
+  | 'wanted'
+  | 'continuing'
+  | 'ended';
+export type ProtocolPreference = 'any' | DownloadProtocol;
+
+export interface LibraryItem {
+  id: number;
+  title: string;
+  media_type: LibraryMediaType;
+  year: number;
+  monitored: boolean;
+  quality_profile: string;
+  protocol_preference: ProtocolPreference;
+  status: LibraryStatus;
+  seasons_count: number;
+  episodes_have: number;
+  episodes_total: number;
+  vault_path: string | null;
+  poster_url: string | null;
+  imdb_id: string | null;
+  notes: string | null;
+  created_at: string;
+  updated_at: string;
+  active_queue_count?: number;
+}
+
+export interface OverviewResponse {
+  counts: {
+    total: number;
+    usenet: number;
+    torrent: number;
+    downloading: number;
+    seeding: number;
+    completed: number;
+    failed: number;
+    blocklisted: number;
+  };
+  library: {
+    total: number;
+    movies: number;
+    series: number;
+    monitored: number;
+  };
+  protocols: {
+    usenetEnabled: boolean;
+    torrentEnabled: boolean;
+    qbitEnabled: boolean;
+    activeNewznabIndexers: number;
+    activeTorznabIndexers: number;
+  };
+  rclone: {
+    remoteName: string;
+    remotePath: string;
+    dryRun: boolean;
+  };
+  seedPolicy: {
+    minSeedRatio: number;
+    minSeedTimeHours: number;
+    seedGateMode: SeedGateMode;
+  };
+  recentActivity: ActivityLogItem[];
+}

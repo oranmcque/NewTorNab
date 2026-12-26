@@ -1,0 +1,66 @@
+{
+  "usenet": {
+    "enabled": true,
+    "nzbget": {
+      "url": "http://127.0.0.1:6789",
+      "username": "nzbget",
+      "password": "CHANGE_ME_NZBGET_PASSWORD",
+      "category": "vault"
+    }
+  },
+  "torrent": {
+    "enabled": true,
+    "qbittorrent": {
+      "enabled": true,
+      "url": "http://127.0.0.1:8080",
+      "username": "admin",
+      "password": "CHANGE_ME_QBIT_PASSWORD",
+      "category": "vault",
+      "minSeedRatio": 1.5,
+      "minSeedTimeHours": 72,
+      "seedGateMode": "all"
+    }
+  },
+  "indexers": [
+    {
+      "id": "nzbgeek-primary",
+      "name": "NZBGeek",
+      "url": "https://api.nzbgeek.info/api",
+      "apiKey": "YOUR_NZBGEEK_API_KEY",
+      "protocol": "newznab",
+      "enabled": true,
+      "priority": 1,
+      "notes": "Primary Newznab Usenet indexer"
+    },
+    {
+      "id": "torrentday-torznab",
+      "name": "TorrentDay (Torznab / Prowlarr)",
+      "url": "http://127.0.0.1:9696/1/api",
+      "apiKey": "YOUR_PROWLARR_OR_JACKETT_API_KEY",
+      "protocol": "torznab",
+      "enabled": false,
+      "priority": 2,
+      "rssUrl": "https://www.torrentday.com/t.rss?u=YOUR_UID;tp=YOUR_PASSKEY",
+      "notes": "Disabled example: configure Torznab bridge URL or direct TorrentDay RSS feed URL"
+    },
+    {
+      "id": "iptorrents-rss",
+      "name": "IPTorrents (Torznab / Direct RSS)",
+      "url": "https://iptorrents.com/t.rss?u=YOUR_UID;tp=YOUR_PASSKEY;download",
+      "apiKey": "",
+      "protocol": "torznab",
+      "enabled": false,
+      "priority": 3,
+      "rssOnly": true,
+      "notes": "Disabled example: direct IPTorrents RSS feed or Torznab endpoint"
+    }
+  ],
+  "rclone": {
+    "remoteName": "the_vault",
+    "remotePath": "media",
+    "localStagingDir": "./data/staging",
+    "dryRun": true,
+    "transfers": 4,
+    "bwLimit": ""
+  }
+}
