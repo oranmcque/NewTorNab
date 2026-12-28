@@ -56,6 +56,40 @@ export interface RcloneConfig {
   bwLimit?: string;
 }
 
+export interface ExternalApisConfig {
+  tvmaze: {
+    enabled: boolean;
+    baseUrl: string;
+    country: string;
+    apiKey: string;
+  };
+  tmdb: {
+    enabled: boolean;
+    apiKey: string;
+    region: string;
+    language: string;
+  };
+  watchmode: {
+    enabled: boolean;
+    apiKey: string;
+    regions: string;
+  };
+  trakt: {
+    enabled: boolean;
+    clientId: string;
+  };
+  omdb: {
+    enabled: boolean;
+    apiKey: string;
+  };
+  moviegasm: {
+    enabled: boolean;
+    name: string;
+    baseUrl: string;
+    apiKey: string;
+  };
+}
+
 export interface EngineConfig {
   usenet: {
     enabled: boolean;
@@ -67,6 +101,47 @@ export interface EngineConfig {
   };
   indexers: IndexerConfig[];
   rclone: RcloneConfig;
+  apis: ExternalApisConfig;
+}
+
+export interface DiscoverItem {
+  id: string;
+  title: string;
+  mediaType: 'movie' | 'tv';
+  subtitle?: string;
+  episodeCode?: string;
+  releaseDate: string;
+  airTime?: string;
+  network?: string;
+  posterUrl?: string | null;
+  backdropUrl?: string | null;
+  overview?: string;
+  rating?: number | null;
+  year?: number;
+  genres?: string[];
+  imdbId?: string | null;
+  tmdbId?: number | null;
+  source: 'tvmaze' | 'tmdb' | 'watchmode' | 'trakt' | 'itunes' | 'moviegasm' | 'library';
+  trailerUrl?: string | null;
+  trailerType?: 'youtube' | 'video' | null;
+  trailerYoutubeKey?: string | null;
+  inLibrary?: boolean;
+}
+
+export interface DiscoverFeedResponse {
+  generatedAt: string;
+  todayDate: string;
+  sources: Array<{
+    id: string;
+    name: string;
+    status: 'live' | 'fallback' | 'disabled' | 'error';
+    message?: string;
+  }>;
+  airingToday: DiscoverItem[];
+  upcomingShows: DiscoverItem[];
+  comingSoonShows: DiscoverItem[];
+  comingSoonMovies: DiscoverItem[];
+  trailers: DiscoverItem[];
 }
 
 export interface QueueItem {
@@ -209,4 +284,19 @@ export interface OverviewResponse {
     seedGateMode: SeedGateMode;
   };
   recentActivity: ActivityLogItem[];
+}
+
+export interface DownloadLinkValidationResult {
+  valid: boolean;
+  protocol: DownloadProtocol;
+  status: 'VALID' | 'FETCH_FAILED' | 'INVALID_NZB' | 'INVALID_TORRENT';
+  reason?: string;
+  title?: string;
+  hasPassword?: boolean;
+  fileCount?: number;
+  segmentCount?: number;
+  estimatedBytes?: number;
+  infoHash?: string;
+  trackerCount?: number;
+  checkedAt: string;
 }

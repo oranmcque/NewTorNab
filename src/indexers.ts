@@ -20,6 +20,72 @@ export interface SearchQueryOptions {
   limitPerIndexer?: number;
 }
 
+const SENSITIVE_URL_PARAMS = new Set(['apikey', 'api_key', 'passkey', 'r', 'tp', 'token']);
+
+export function stripSecretParamsFromUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.toLowerCase().startsWith('magnet:?')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    let mutated = false;
+    for (const key of Array.from(parsed.searchParams.keys())) {
+      if (SENSITIVE_URL_PARAMS.has(key.toLowerCase())) {
+        parsed.searchParams.delete(key);
+        mutated = true;
+      }
+    }
+    return mutated ? parsed.toString() : trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
+export function attachIndexerAuthToDownloadUrl(
+  rawUrl: string,
+  config: EngineConfig,
+  indexerId?: string,
+  indexerName?: string
+): string {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || trimmed.toLowerCase().startsWith('magnet:?')) {
+    return trimmed;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    const matchingIndexer =
+      config.indexers.find((i) => indexerId && i.id === indexerId) ??
+      config.indexers.find(
+        (i) => indexerName && i.name.toLowerCase() === indexerName.toLowerCase()
+      ) ??
+      config.indexers.find((i) => {
+        try {
+          const target = i.rssOnly && i.rssUrl ? i.rssUrl : i.url;
+          return new URL(target).hostname.toLowerCase() === parsed.hostname.toLowerCase();
+        } catch {
+          return false;
+        }
+      });
+
+    if (
+      matchingIndexer &&
+      !matchingIndexer.rssOnly &&
+      matchingIndexer.apiKey &&
+      !parsed.searchParams.has('apikey')
+    ) {
+      const targetUrl = new URL(matchingIndexer.url);
+      if (targetUrl.hostname.toLowerCase() === parsed.hostname.toLowerCase()) {
+        parsed.searchParams.set('apikey', matchingIndexer.apiKey);
+        return parsed.toString();
+      }
+    }
+    return trimmed;
+  } catch {
+    return trimmed;
+  }
+}
+
 function protocolToDownloadProtocol(protocol: IndexerConfig['protocol']): DownloadProtocol {
   return protocol === 'torznab' ? 'torrent' : 'usenet';
 }
@@ -124,9 +190,14 @@ function parseXmlItems(
     const attrs = extractXmlAttributes(block);
     const enclosure = extractEnclosure(block);
     const link = extractXmlTag(block, 'link');
-    const guid = extractXmlTag(block, 'guid') || attrs.infohash || link || `${indexer.id}:${title}`;
-    const downloadUrl = attrs.magneturl || enclosure.url || link;
-    if (!downloadUrl) continue;
+    const rawDownloadUrl = attrs.magneturl || enclosure.url || link;
+    if (!rawDownloadUrl) continue;
+    const downloadUrl = stripSecretParamsFromUrl(rawDownloadUrl);
+    const guid =
+      stripSecretParamsFromUrl(extractXmlTag(block, 'guid')) ||
+      attrs.infohash ||
+      downloadUrl ||
+      `${indexer.id}:${title}`;
 
     const sizeBytes = Number(attrs.size || enclosure.length || 0);
     const pubDate = extractXmlTag(block, 'pubDate') || new Date().toISOString();
@@ -185,16 +256,18 @@ function parseJsonItems(
 
     const link = typeof item.link === 'string' ? item.link : '';
     const enclosureUrl = typeof enclosure?.url === 'string' ? enclosure.url : '';
-    const downloadUrl = attrMap.magneturl || enclosureUrl || link;
-    if (!downloadUrl) continue;
+    const rawDownloadUrl = attrMap.magneturl || enclosureUrl || link;
+    if (!rawDownloadUrl) continue;
+    const downloadUrl = stripSecretParamsFromUrl(rawDownloadUrl);
 
     const rawGuid = item.guid;
-    const guid =
+    const guidText =
       typeof rawGuid === 'string'
         ? rawGuid
         : typeof (rawGuid as Record<string, unknown> | undefined)?.['#text'] === 'string'
           ? String((rawGuid as Record<string, unknown>)['#text'])
           : attrMap.infohash || downloadUrl;
+    const guid = stripSecretParamsFromUrl(guidText);
 
     const sizeBytes = Number(attrMap.size ?? enclosure?.length ?? item.size ?? 0);
     const pubDate =
@@ -230,13 +303,23 @@ function parseJsonItems(
   return results;
 }
 
+function normalizeApiEndpointUrl(url: URL, rssOnly?: boolean): URL {
+  if (!rssOnly && (url.pathname === '' || url.pathname === '/')) {
+    url.pathname = '/api';
+  }
+  return url;
+}
+
 export function buildIndexerSearchUrl(
   indexer: IndexerConfig,
   options: SearchQueryOptions
 ): URL {
   // Allow localhost/LAN for self-hosted Prowlarr/Jackett Torznab bridges while blocking metadata hosts
   const targetRaw = indexer.rssOnly && indexer.rssUrl ? indexer.rssUrl : indexer.url;
-  const url = validateEndpointUrl(targetRaw, { allowLocalNetwork: true });
+  const url = normalizeApiEndpointUrl(
+    validateEndpointUrl(targetRaw, { allowLocalNetwork: true }),
+    indexer.rssOnly
+  );
 
   if (!indexer.rssOnly) {
     const searchType: IndexerSearchType = options.type ?? 'search';
@@ -260,6 +343,67 @@ export function buildIndexerSearchUrl(
   }
 
   return url;
+}
+
+function extractIndexerApiError(trimmed: string): string | null {
+  if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+    try {
+      const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+      const topError = parsed.error as Record<string, unknown> | string | undefined;
+      if (typeof topError === 'string' && topError.trim()) {
+        return topError.trim();
+      }
+      if (topError && typeof topError === 'object') {
+        const attrs = (topError['@attributes'] as Record<string, unknown> | undefined) ?? topError;
+        if (typeof attrs.description === 'string' && attrs.description.trim()) {
+          return attrs.description.trim();
+        }
+        return 'Indexer API error';
+      }
+
+      const channel = parsed.channel as Record<string, unknown> | undefined;
+      const account = channel?.account as Record<string, unknown> | undefined;
+      const accountAttrs =
+        (account?.['@attributes'] as Record<string, unknown> | undefined) ?? account;
+      const accountStatus =
+        typeof accountAttrs?.status === 'string' ? accountAttrs.status.trim() : '';
+      if (
+        accountStatus &&
+        !['ok', 'active', 'valid', 'enabled'].includes(accountStatus.toLowerCase())
+      ) {
+        return accountStatus;
+      }
+
+      const channelError = channel?.error as Record<string, unknown> | string | undefined;
+      if (typeof channelError === 'string' && channelError.trim()) {
+        return channelError.trim();
+      }
+      if (channelError && typeof channelError === 'object') {
+        const attrs =
+          (channelError['@attributes'] as Record<string, unknown> | undefined) ?? channelError;
+        if (typeof attrs.description === 'string' && attrs.description.trim()) {
+          return attrs.description.trim();
+        }
+        return 'Indexer channel error';
+      }
+    } catch {
+      return 'Invalid JSON response from indexer.';
+    }
+    return null;
+  }
+
+  if (trimmed.startsWith('<')) {
+    const errMatch = /<error\b[^>]*description=["']([^"']+)["']/i.exec(trimmed);
+    if (errMatch) {
+      return decodeXmlEntities(errMatch[1]);
+    }
+    const codeMatch = /<error\b[^>]*code=["']([^"']+)["']/i.exec(trimmed);
+    if (codeMatch) {
+      return `API error code ${codeMatch[1]}`;
+    }
+  }
+
+  return null;
 }
 
 async function querySingleIndexer(
@@ -290,19 +434,17 @@ async function querySingleIndexer(
     const bodyText = await response.text();
     const trimmed = bodyText.trim();
 
+    const apiErr = extractIndexerApiError(trimmed);
+    if (apiErr) {
+      throw new Error(apiErr);
+    }
+
     if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
       const parsed = JSON.parse(trimmed);
-      if (parsed && typeof parsed === 'object' && '@attributes' in parsed && 'error' in parsed) {
-        throw new Error('Indexer returned an API error (verify API key).');
-      }
       return parseJsonItems(parsed, indexer, searchType, blockedGuids);
     }
 
     if (trimmed.startsWith('<')) {
-      const errMatch = /<error\b[^>]*description=["']([^"']+)["']/i.exec(trimmed);
-      if (errMatch) {
-        throw new Error(`Indexer API error: ${errMatch[1]}`);
-      }
       return parseXmlItems(trimmed, indexer, searchType, blockedGuids, options.query);
     }
 
@@ -319,80 +461,83 @@ export async function searchAllIndexers(
   const blockedGuids = getBlockedGuidSet();
   const sortedIndexers = [...config.indexers].sort((a, b) => a.priority - b.priority);
 
-  const indexerStatus: IndexerSearchResponse['indexerStatus'] = [];
   const collected: IndexerRelease[] = [];
 
-  await Promise.all(
-    sortedIndexers.map(async (indexer) => {
+  const indexerStatus = await Promise.all(
+    sortedIndexers.map(async (indexer): Promise<IndexerSearchResponse['indexerStatus'][number]> => {
       const dlProtocol = protocolToDownloadProtocol(indexer.protocol);
 
       if (!indexer.enabled) {
-        indexerStatus.push({
+        return {
           id: indexer.id,
           name: indexer.name,
           protocol: indexer.protocol,
           status: 'skipped',
           count: 0,
           message: 'Disabled in config.json',
-        });
-        return;
+        };
       }
 
       if (dlProtocol === 'usenet' && !config.usenet.enabled) {
-        indexerStatus.push({
+        return {
           id: indexer.id,
           name: indexer.name,
           protocol: indexer.protocol,
           status: 'skipped',
           count: 0,
           message: 'Usenet protocol is toggled off',
-        });
-        return;
+        };
       }
 
       if (dlProtocol === 'torrent' && !config.torrent.enabled) {
-        indexerStatus.push({
+        return {
           id: indexer.id,
           name: indexer.name,
           protocol: indexer.protocol,
           status: 'skipped',
           count: 0,
           message: 'Torrent protocol is toggled off',
-        });
-        return;
+        };
       }
 
-      if (options.protocolFilter && options.protocolFilter !== 'all' && dlProtocol !== options.protocolFilter) {
-        indexerStatus.push({
+      if (
+        options.protocolFilter &&
+        options.protocolFilter !== 'all' &&
+        dlProtocol !== options.protocolFilter
+      ) {
+        return {
           id: indexer.id,
           name: indexer.name,
           protocol: indexer.protocol,
           status: 'skipped',
           count: 0,
           message: `Filtered out (${dlProtocol})`,
-        });
-        return;
+        };
       }
 
       try {
         const items = await querySingleIndexer(indexer, options, blockedGuids);
         collected.push(...items);
-        indexerStatus.push({
+        return {
           id: indexer.id,
           name: indexer.name,
           protocol: indexer.protocol,
           status: 'ok',
           count: items.length,
-        });
+        };
       } catch (err) {
-        indexerStatus.push({
+        const errMessage =
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message.trim()
+            : 'Indexer request failed';
+        return {
           id: indexer.id,
           name: indexer.name,
           protocol: indexer.protocol,
           status: 'error',
           count: 0,
-          message: err instanceof Error ? err.message : 'Indexer request failed',
-        });
+          message: errMessage,
+        };
       }
     })
   );
@@ -422,29 +567,83 @@ export async function testIndexerConnection(
   indexer: IndexerConfig
 ): Promise<{ ok: boolean; message: string }> {
   try {
-    const url = validateEndpointUrl(
-      indexer.rssOnly && indexer.rssUrl ? indexer.rssUrl : indexer.url,
-      { allowLocalNetwork: true }
+    const rawTarget = indexer.rssOnly && indexer.rssUrl ? indexer.rssUrl : indexer.url;
+    if (!rawTarget.trim()) {
+      return { ok: false, message: 'Endpoint URL is required.' };
+    }
+
+    const url = normalizeApiEndpointUrl(
+      validateEndpointUrl(rawTarget, { allowLocalNetwork: true }),
+      indexer.rssOnly
     );
+
     if (!indexer.rssOnly) {
-      url.searchParams.set('t', 'caps');
-      url.searchParams.set('o', 'json');
-      if (indexer.apiKey) {
-        url.searchParams.set('apikey', indexer.apiKey);
+      if (!indexer.apiKey || /^YOUR_/i.test(indexer.apiKey.trim())) {
+        return {
+          ok: false,
+          message: 'Enter a valid API key before testing authentication.',
+        };
       }
+      // Use authenticated t=search&limit=1 probe instead of unauthenticated t=caps
+      url.searchParams.set('t', 'search');
+      url.searchParams.set('limit', '1');
+      url.searchParams.set('o', 'json');
+      url.searchParams.set('apikey', indexer.apiKey.trim());
     }
 
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 8_000);
     try {
       const res = await fetch(url.toString(), {
-        headers: { 'User-Agent': 'VaultEngine/1.0' },
+        headers: {
+          Accept: 'application/json, application/rss+xml, application/xml, text/xml;q=0.9',
+          'User-Agent': 'VaultEngine/1.0',
+        },
         signal: controller.signal,
       });
+
       if (!res.ok) {
         return { ok: false, message: `HTTP ${res.status} ${res.statusText}` };
       }
-      return { ok: true, message: `Reachable (${indexer.protocol.toUpperCase()} endpoint responded HTTP ${res.status})` };
+
+      const trimmed = (await res.text()).trim();
+      const apiErr = extractIndexerApiError(trimmed);
+      if (apiErr) {
+        return { ok: false, message: `Authentication failed: ${apiErr}` };
+      }
+
+      if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+        const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+        const channel = (parsed.channel as Record<string, unknown> | undefined) ?? parsed;
+        const title =
+          typeof channel.title === 'string' && channel.title.trim()
+            ? channel.title.trim()
+            : indexer.name;
+        const items = parseJsonItems(parsed, indexer, 'search', new Set());
+        return {
+          ok: true,
+          message: `Authenticated with ${title} (${indexer.protocol.toUpperCase()} verified · ${items.length} sample item)`,
+        };
+      }
+
+      if (trimmed.startsWith('<')) {
+        if (/^<!doctype\s+html|^<html\b/i.test(trimmed)) {
+          return {
+            ok: false,
+            message: 'Endpoint returned an HTML page instead of an API feed (use /api path, e.g. https://api.nzbgeek.info/api).',
+          };
+        }
+        if (!/<(?:rss|feed|caps)\b/i.test(trimmed)) {
+          return { ok: false, message: 'Endpoint did not return a valid RSS/Newznab/Torznab feed.' };
+        }
+        const items = parseXmlItems(trimmed, indexer, 'search', new Set());
+        return {
+          ok: true,
+          message: `Verified ${indexer.rssOnly ? 'RSS feed' : indexer.protocol.toUpperCase()} (${items.length} item${items.length === 1 ? '' : 's'} parsed)`,
+        };
+      }
+
+      return { ok: false, message: 'Unexpected non-JSON/XML payload returned by endpoint.' };
     } finally {
       clearTimeout(timeout);
     }

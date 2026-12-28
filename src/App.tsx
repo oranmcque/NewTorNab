@@ -4,29 +4,37 @@ import {
   Ban,
   Film,
   HardDrive,
+  Home,
   Layers,
   Menu,
   Plus,
   Search,
   Settings,
+  Webhook,
   X,
 } from 'lucide-react';
 import { AddLibraryModal } from './components/AddLibraryModal.tsx';
 import { AddReleaseModal } from './components/AddReleaseModal.tsx';
+import { ApisView } from './components/ApisView.tsx';
 import { BlocklistView } from './components/BlocklistView.tsx';
 import { ConfigView } from './components/ConfigView.tsx';
+import { DiscoverHomeView } from './components/DiscoverHomeView.tsx';
 import {
   IndexerSearchView,
-  type InitialIndexerSearch,
+  type IndexerSearchState,
 } from './components/IndexerSearchView.tsx';
 import { LibraryView } from './components/LibraryView.tsx';
 import { MoverSeedingView } from './components/MoverSeedingView.tsx';
 import { QueueView } from './components/QueueView.tsx';
 import type {
   BlocklistItem,
+  DiscoverFeedResponse,
+  DiscoverItem,
   DownloadProtocol,
   EngineConfig,
+  ExternalApisConfig,
   IndexerRelease,
+  IndexerSearchResponse,
   LibraryItem,
   LibraryMediaType,
   MediaType,
@@ -36,27 +44,45 @@ import type {
   QueueStatus,
 } from './types.ts';
 
-type NavSection = 'library' | 'queue' | 'search' | 'mover' | 'blocklist' | 'config';
+type NavSection = 'home' | 'library' | 'queue' | 'search' | 'mover' | 'blocklist' | 'apis' | 'config';
 
 const NAV_ITEMS: Array<{
   id: NavSection;
   label: string;
   icon: React.ComponentType<{ className?: string }>;
 }> = [
+  { id: 'home', label: 'Home & Calendar', icon: Home },
   { id: 'library', label: 'Library', icon: Film },
-  { id: 'queue', label: 'Unified Queue', icon: Layers },
-  { id: 'search', label: 'Indexer Search', icon: Search },
-  { id: 'mover', label: 'Mover & Seeding', icon: ArrowRightLeft },
+  { id: 'queue', label: 'Queue', icon: Layers },
+  { id: 'search', label: 'Indexers', icon: Search },
+  { id: 'mover', label: 'Mover', icon: ArrowRightLeft },
   { id: 'blocklist', label: 'Blocklist', icon: Ban },
-  { id: 'config', label: 'Configuration', icon: Settings },
+  { id: 'apis', label: 'APIs', icon: Webhook },
+  { id: 'config', label: 'Config', icon: Settings },
 ];
 
 export default function App() {
-  const [section, setSection] = useState<NavSection>('library');
+  const [section, setSection] = useState<NavSection>('home');
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addLibraryOpen, setAddLibraryOpen] = useState(false);
-  const [searchPreset, setSearchPreset] = useState<InitialIndexerSearch | null>(null);
+
+  const [discoverFeed, setDiscoverFeed] = useState<DiscoverFeedResponse | null>(null);
+  const [loadingDiscover, setLoadingDiscover] = useState(true);
+
+  const [indexerSearch, setIndexerSearch] = useState<IndexerSearchState>({
+    query: '',
+    searchType: 'search',
+    protocol: 'all',
+    season: '',
+    ep: '',
+    loading: false,
+    response: null,
+    error: null,
+    notice: null,
+    grabbedGuids: {},
+    validations: {},
+  });
 
   const [overview, setOverview] = useState<OverviewResponse | null>(null);
   const [libraryItems, setLibraryItems] = useState<LibraryItem[]>([]);
@@ -78,7 +104,8 @@ export default function App() {
   const [toast, setToast] = useState<{ kind: 'info' | 'error'; text: string } | null>(null);
 
   const showToast = useCallback((text: string, kind: 'info' | 'error' = 'info') => {
-    setToast({ text, kind });
+    const safeText = text.trim() || (kind === 'error' ? 'An unexpected error occurred.' : 'Done.');
+    setToast({ text: safeText, kind });
   }, []);
 
   useEffect(() => {
@@ -148,15 +175,28 @@ export default function App() {
     }
   }, [libraryMediaFilter, libraryMonitoredFilter, librarySearch]);
 
+  const fetchDiscover = useCallback(async (forceRefresh = false) => {
+    setLoadingDiscover(true);
+    try {
+      const res = await fetch(forceRefresh ? '/api/discover?refresh=1' : '/api/discover');
+      if (res.ok) {
+        setDiscoverFeed((await res.json()) as DiscoverFeedResponse);
+      }
+    } finally {
+      setLoadingDiscover(false);
+    }
+  }, []);
+
   const refreshAll = useCallback(async () => {
     await Promise.all([
+      fetchDiscover(false),
       fetchOverview(),
       fetchLibrary(),
       fetchQueue(),
       fetchBlocklist(),
       fetchConfig(),
     ]);
-  }, [fetchOverview, fetchLibrary, fetchQueue, fetchBlocklist, fetchConfig]);
+  }, [fetchDiscover, fetchOverview, fetchLibrary, fetchQueue, fetchBlocklist, fetchConfig]);
 
   useEffect(() => {
     void refreshAll();
@@ -191,28 +231,117 @@ export default function App() {
     await Promise.all([fetchOverview(), fetchQueue()]);
   };
 
-  const handleGrabRelease = async (release: IndexerRelease) => {
-    const res = await fetch('/api/queue', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        title: release.title,
-        downloadUrl: release.downloadUrl,
-        protocol: release.protocol,
-        mediaType: release.mediaType,
-        indexerName: release.indexerName,
-        releaseGuid: release.guid,
-        infoHash: release.infoHash,
-        sizeBytes: release.sizeBytes,
-      }),
-    });
-    const data = (await res.json()) as { message?: string; error?: string };
-    if (!res.ok) {
-      showToast(data.error || 'Unable to grab release.', 'error');
-      return;
+  const patchIndexerSearch = useCallback((patch: Partial<IndexerSearchState>) => {
+    setIndexerSearch((prev) => ({ ...prev, ...patch }));
+  }, []);
+
+  const runIndexerSearch = useCallback(
+    async (overrides?: {
+      query?: string;
+      searchType?: 'search' | 'tvsearch' | 'movie';
+      protocol?: 'all' | DownloadProtocol;
+      season?: string;
+      ep?: string;
+      notice?: string | null;
+    }) => {
+      const nextQuery = overrides?.query ?? indexerSearch.query;
+      const nextType = overrides?.searchType ?? indexerSearch.searchType;
+      const nextProtocol = overrides?.protocol ?? indexerSearch.protocol;
+      const nextSeason = overrides?.season ?? indexerSearch.season;
+      const nextEp = overrides?.ep ?? indexerSearch.ep;
+      const nextNotice = overrides?.notice !== undefined ? overrides.notice : indexerSearch.notice;
+
+      setIndexerSearch((prev) => ({
+        ...prev,
+        query: nextQuery,
+        searchType: nextType,
+        protocol: nextProtocol,
+        season: nextSeason,
+        ep: nextEp,
+        notice: nextNotice,
+        loading: true,
+        error: null,
+      }));
+
+      try {
+        const params = new URLSearchParams();
+        params.set('q', nextQuery.trim());
+        params.set('type', nextType);
+        params.set('protocol', nextProtocol);
+        if (nextType === 'tvsearch' && nextSeason.trim()) params.set('season', nextSeason.trim());
+        if (nextType === 'tvsearch' && nextEp.trim()) params.set('ep', nextEp.trim());
+
+        const res = await fetch(`/api/search?${params.toString()}`);
+        if (!res.ok) {
+          const body = (await res.json().catch(() => ({}))) as { error?: string };
+          throw new Error(body.error?.trim() || `Search failed (HTTP ${res.status})`);
+        }
+        const data = (await res.json()) as IndexerSearchResponse;
+        setIndexerSearch((prev) => ({
+          ...prev,
+          loading: false,
+          response: data,
+          error: null,
+        }));
+      } catch (err) {
+        const msg =
+          err instanceof Error && err.message.trim().length > 0
+            ? err.message.trim()
+            : 'Indexer search failed.';
+        setIndexerSearch((prev) => ({
+          ...prev,
+          loading: false,
+          error: msg,
+        }));
+      }
+    },
+    [
+      indexerSearch.query,
+      indexerSearch.searchType,
+      indexerSearch.protocol,
+      indexerSearch.season,
+      indexerSearch.ep,
+      indexerSearch.notice,
+    ]
+  );
+
+  const handleGrabRelease = async (
+    release: IndexerRelease
+  ): Promise<{ ok: boolean; message: string }> => {
+    try {
+      const res = await fetch('/api/queue', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: release.title,
+          downloadUrl: release.downloadUrl,
+          protocol: release.protocol,
+          mediaType: release.mediaType,
+          indexerId: release.indexerId,
+          indexerName: release.indexerName,
+          releaseGuid: release.guid,
+          infoHash: release.infoHash,
+          sizeBytes: release.sizeBytes,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as { message?: string; error?: string };
+      if (!res.ok) {
+        const errText = data.error?.trim() || `Unable to grab release (HTTP ${res.status}).`;
+        showToast(errText, 'error');
+        return { ok: false, message: errText };
+      }
+      const okMsg = data.message?.trim() || `Queued "${release.title}".`;
+      showToast(okMsg);
+      await Promise.all([fetchOverview(), fetchQueue()]);
+      return { ok: true, message: okMsg };
+    } catch (err) {
+      const errText =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : 'Unable to grab release.';
+      showToast(errText, 'error');
+      return { ok: false, message: errText };
     }
-    showToast(data.message || `Queued "${release.title}".`);
-    await Promise.all([fetchOverview(), fetchQueue()]);
   };
 
   const handleRunTransfer = async (id: number) => {
@@ -316,17 +445,30 @@ export default function App() {
     }
     if (data.config) setConfig(data.config);
     showToast(data.message || 'Saved ./data/config.json.');
-    await Promise.all([fetchOverview(), fetchQueue()]);
+    await Promise.all([fetchOverview(), fetchQueue(), fetchDiscover(true)]);
   };
 
   const handleTestClient = async (
     target: 'nzbget' | 'qbittorrent' | 'indexer',
-    indexerId?: string
+    indexerId?: string,
+    draft?: unknown
   ) => {
     const res = await fetch('/api/clients/test', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ target, indexerId }),
+      body: JSON.stringify({ target, indexerId, draft }),
+    });
+    return (await res.json()) as { ok: boolean; message: string };
+  };
+
+  const handleTestExternalApi = async (
+    provider: keyof ExternalApisConfig,
+    draft: unknown
+  ): Promise<{ ok: boolean; message: string }> => {
+    const res = await fetch('/api/apis/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ provider, draft }),
     });
     return (await res.json()) as { ok: boolean; message: string };
   };
@@ -398,14 +540,81 @@ export default function App() {
     await Promise.all([fetchOverview(), fetchLibrary()]);
   };
 
-  const handleSearchIndexersForItem = (item: LibraryItem) => {
-    setSearchPreset({
-      query: item.title,
-      type: item.media_type === 'tv' ? 'tvsearch' : 'movie',
-      protocol: item.protocol_preference === 'any' ? 'all' : item.protocol_preference,
-      nonce: Date.now(),
+  const handleFollowDiscoverItem = async (item: DiscoverItem) => {
+    const res = await fetch('/api/library', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: item.title,
+        media_type: item.mediaType,
+        year: item.year ?? Number(item.releaseDate.slice(0, 4)) ?? new Date().getFullYear(),
+        quality_profile: '2160p Remux / WEB-DL',
+        protocol_preference: 'any',
+        monitored: true,
+        seasons_count: 1,
+        episodes_total: item.mediaType === 'tv' ? 10 : 1,
+        poster_url: item.posterUrl ?? undefined,
+        imdb_id: item.imdbId ?? undefined,
+        notes: item.network ? `${item.network} · ${item.releaseDate}` : item.subtitle,
+      }),
     });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      showToast(data.error || 'Failed to follow title.', 'error');
+      return;
+    }
+    showToast(`Now following "${item.title}" in Library.`);
+    await Promise.all([fetchOverview(), fetchLibrary(), fetchDiscover(false)]);
+  };
+
+  const handleSearchIndexersForDiscoverItem = (item: DiscoverItem) => {
+    const queryText =
+      item.mediaType === 'tv' && item.episodeCode
+        ? `${item.title} ${item.episodeCode}`
+        : item.title;
     setSection('search');
+    void runIndexerSearch({
+      query: queryText,
+      searchType: item.mediaType === 'tv' ? 'tvsearch' : 'movie',
+      protocol: 'all',
+      season: '',
+      ep: '',
+      notice: null,
+    });
+  };
+
+  const handleSearchIndexersForItem = (item: LibraryItem) => {
+    let targetProtocol: 'all' | DownloadProtocol =
+      item.protocol_preference === 'any' ? 'all' : item.protocol_preference;
+    let fallbackNotice: string | null = null;
+
+    if (
+      targetProtocol === 'torrent' &&
+      overview &&
+      overview.protocols.activeTorznabIndexers === 0 &&
+      overview.protocols.activeNewznabIndexers > 0
+    ) {
+      targetProtocol = 'all';
+      fallbackNotice = `No Torznab indexers are enabled yet; searched all active indexers (Newznab) for "${item.title}".`;
+    } else if (
+      targetProtocol === 'usenet' &&
+      overview &&
+      overview.protocols.activeNewznabIndexers === 0 &&
+      overview.protocols.activeTorznabIndexers > 0
+    ) {
+      targetProtocol = 'all';
+      fallbackNotice = `No Newznab indexers are enabled yet; searched all active indexers (Torznab) for "${item.title}".`;
+    }
+
+    setSection('search');
+    void runIndexerSearch({
+      query: item.title,
+      searchType: item.media_type === 'tv' ? 'tvsearch' : 'movie',
+      protocol: targetProtocol,
+      season: '',
+      ep: '',
+      notice: fallbackNotice,
+    });
   };
 
   const usenetEnabled = overview?.protocols.usenetEnabled ?? true;
@@ -430,8 +639,8 @@ export default function App() {
         <div className="flex h-14 items-center justify-between border-b border-[#1a202b] px-4 lg:justify-center lg:px-0">
           <button
             type="button"
-            onClick={() => setSection('library')}
-            title="Vault Engine"
+            onClick={() => setSection('home')}
+            title="Vault Engine Home"
             className="flex items-center gap-2.5 text-cyan-400 transition-colors hover:text-cyan-300"
           >
             <span className="flex h-8 w-8 items-center justify-center rounded-md border border-cyan-500/40 bg-cyan-500/10">
@@ -455,7 +664,7 @@ export default function App() {
           className="flex-1 space-y-1.5 px-2.5 py-4 lg:flex lg:flex-col lg:items-center lg:px-0"
           aria-label="Primary rail"
         >
-          {NAV_ITEMS.slice(0, 4).map((item) => {
+          {NAV_ITEMS.slice(0, 5).map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return (
@@ -481,7 +690,7 @@ export default function App() {
 
           <div className="my-3 w-full border-t border-[#1a202b] lg:w-7" />
 
-          {NAV_ITEMS.slice(4).map((item) => {
+          {NAV_ITEMS.slice(5).map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return (
@@ -570,37 +779,54 @@ export default function App() {
             <button
               type="button"
               onClick={() =>
-                section === 'library' ? setAddLibraryOpen(true) : setAddModalOpen(true)
+                section === 'library' || section === 'home'
+                  ? setAddLibraryOpen(true)
+                  : setAddModalOpen(true)
               }
               className="inline-flex items-center gap-1.5 rounded border border-cyan-500/60 bg-cyan-500/10 px-3.5 py-1.5 font-mono text-xs font-medium text-cyan-300 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20 whitespace-nowrap shrink-0"
             >
               <Plus className="h-3.5 w-3.5" />
-              {section === 'library' ? 'Follow Title' : 'Add Release'}
+              {section === 'library' || section === 'home' ? 'Follow Title' : 'Add Release'}
             </button>
           </div>
         </header>
 
-        {/* Feedback Banner */}
+        {/* Feedback Toast (fixed bottom-right so grab confirmations & errors are always visible) */}
         {toast && (
-          <div className="border-b border-[#1a202b] bg-[#0c1118] px-5 py-2.5 lg:px-8">
-            <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-3 text-xs">
-              <span className={toast.kind === 'error' ? 'font-medium text-rose-400' : 'text-cyan-300'}>
-                {toast.text}
-              </span>
-              <button
-                type="button"
-                onClick={() => setToast(null)}
-                className="text-slate-500 hover:text-slate-200"
-                aria-label="Dismiss message"
-              >
-                <X className="h-3.5 w-3.5" />
-              </button>
-            </div>
+          <div
+            role="status"
+            aria-live="polite"
+            className={`fixed right-5 bottom-5 z-50 flex max-w-md items-center justify-between gap-3 rounded-lg border px-4 py-3 text-xs shadow-2xl ${
+              toast.kind === 'error'
+                ? 'border-rose-500/50 bg-[#140c10] text-rose-300'
+                : 'border-cyan-500/50 bg-[#0b121a] text-cyan-200'
+            }`}
+          >
+            <span className="leading-relaxed">{toast.text}</span>
+            <button
+              type="button"
+              onClick={() => setToast(null)}
+              className="shrink-0 text-slate-400 hover:text-slate-100"
+              aria-label="Dismiss message"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
           </div>
         )}
 
         {/* Primary Viewport */}
         <main className="mx-auto w-full max-w-[1440px] flex-1 px-5 py-6 lg:px-8">
+          {section === 'home' && (
+            <DiscoverHomeView
+              feed={discoverFeed}
+              loading={loadingDiscover}
+              onRefresh={() => fetchDiscover(true)}
+              onFollowItem={handleFollowDiscoverItem}
+              onSearchIndexers={handleSearchIndexersForDiscoverItem}
+              onOpenApis={() => setSection('apis')}
+            />
+          )}
+
           {section === 'library' && (
             <LibraryView
               items={libraryItems}
@@ -641,7 +867,12 @@ export default function App() {
           )}
 
           {section === 'search' && (
-            <IndexerSearchView initialSearch={searchPreset} onGrabRelease={handleGrabRelease} />
+            <IndexerSearchView
+              state={indexerSearch}
+              onPatchState={patchIndexerSearch}
+              onRunSearch={runIndexerSearch}
+              onGrabRelease={handleGrabRelease}
+            />
           )}
 
           {section === 'mover' && (
@@ -655,6 +886,14 @@ export default function App() {
 
           {section === 'blocklist' && (
             <BlocklistView items={blocklist} onRemove={handleRemoveBlocklist} />
+          )}
+
+          {section === 'apis' && (
+            <ApisView
+              config={config}
+              onSaveConfig={handleSaveConfig}
+              onTestApi={handleTestExternalApi}
+            />
           )}
 
           {section === 'config' && (

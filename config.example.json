@@ -62,5 +62,38 @@
     "dryRun": true,
     "transfers": 4,
     "bwLimit": ""
+  },
+  "apis": {
+    "tvmaze": {
+      "enabled": true,
+      "baseUrl": "https://api.tvmaze.com",
+      "country": "US",
+      "apiKey": ""
+    },
+    "tmdb": {
+      "enabled": false,
+      "apiKey": "",
+      "region": "US",
+      "language": "en-US"
+    },
+    "watchmode": {
+      "enabled": false,
+      "apiKey": "",
+      "regions": "US"
+    },
+    "trakt": {
+      "enabled": false,
+      "clientId": ""
+    },
+    "omdb": {
+      "enabled": false,
+      "apiKey": ""
+    },
+    "moviegasm": {
+      "enabled": false,
+      "name": "Phoenikz / MovieGasm Feed",
+      "baseUrl": "",
+      "apiKey": ""
+    }
   }
 }

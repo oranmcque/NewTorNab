@@ -8,6 +8,7 @@ import {
   loadConfig,
   maskConfigSecrets,
   saveConfig,
+  SECRET_MASK,
 } from './src/config.ts';
 import {
   addToBlocklist,
@@ -30,16 +31,37 @@ import {
   updateLibraryItem,
   updateQueueItem,
 } from './src/db.ts';
-import { searchAllIndexers, testIndexerConnection } from './src/indexers.ts';
+import {
+  clearDiscoverCache,
+  getDiscoverFeed,
+  lookupItemTrailer,
+  testExternalApi,
+} from './src/discover.ts';
+import {
+  attachIndexerAuthToDownloadUrl,
+  searchAllIndexers,
+  stripSecretParamsFromUrl,
+  testIndexerConnection,
+} from './src/indexers.ts';
+import {
+  validateDownloadLink,
+  validateTorrentLink,
+} from './src/linkValidator.ts';
 import {
   buildRcloneArgs,
   evaluateSeedingCleanup,
   runProtocolAwareTransfer,
 } from './src/mover.ts';
-import { NZBGetClient } from './src/nzbget.ts';
+import {
+  mapMediaTypeToNzbGetCategory,
+  NZBGetClient,
+  NzbFetchValidationError,
+  NzbGetRpcError,
+} from './src/nzbget.ts';
 import { QBittorrentClient } from './src/qbittorrent.ts';
 import type {
   DownloadProtocol,
+  ExternalApisConfig,
   LibraryMediaType,
   LibraryStatus,
   MediaType,
@@ -174,7 +196,19 @@ async function createApp() {
         return res.status(400).json({ error: 'Download URL or magnet link is required.' });
       }
 
+      const indexerId =
+        typeof body.indexerId === 'string' && body.indexerId.trim().length > 0
+          ? body.indexerId.trim().slice(0, 120)
+          : undefined;
+
       const safeUrl = validateReleaseDownloadUrl(rawUrl);
+      const sanitizedUrl = stripSecretParamsFromUrl(safeUrl);
+      const dispatchUrl = attachIndexerAuthToDownloadUrl(
+        safeUrl,
+        config,
+        indexerId,
+        indexerName
+      );
 
       if (protocol === 'usenet' && !config.usenet.enabled) {
         return res.status(409).json({
@@ -190,14 +224,14 @@ async function createApp() {
 
       const infoHash =
         (typeof body.infoHash === 'string' && body.infoHash.trim()) ||
-        extractMagnetHash(safeUrl) ||
+        extractMagnetHash(sanitizedUrl) ||
         undefined;
 
       const releaseGuid =
         typeof body.releaseGuid === 'string' && body.releaseGuid.trim().length > 0
-          ? body.releaseGuid.trim().slice(0, 200)
+          ? stripSecretParamsFromUrl(body.releaseGuid.trim().slice(0, 200))
           : infoHash ||
-            `${protocol}-${crypto.createHash('sha1').update(`${title}:${safeUrl}`).digest('hex').slice(0, 16)}`;
+            `${protocol}-${crypto.createHash('sha1').update(`${title}:${sanitizedUrl}`).digest('hex').slice(0, 16)}`;
 
       if (isReleaseBlocked(releaseGuid)) {
         return res.status(409).json({
@@ -212,34 +246,85 @@ async function createApp() {
       let clientId: string | null = infoHash ?? null;
       let status: QueueStatus = 'queued';
       let dispatchNote = '';
+      let resolvedSizeBytes = Number.isFinite(sizeBytes) && sizeBytes > 0 ? sizeBytes : 0;
 
       if (protocol === 'usenet') {
         const nzbget = new NZBGetClient(config.usenet.nzbget);
+        const category = mapMediaTypeToNzbGetCategory(mediaType, config.usenet.nzbget.category);
+
         try {
-          const appended = await nzbget.appendNzb(title, safeUrl, config.usenet.nzbget.category);
+          const appended = await nzbget.appendNzb(title, dispatchUrl, {
+            mediaType,
+            category,
+            dupeMode: 'SCORE',
+          });
+          if (appended.meta.estimatedBytes > 0 && resolvedSizeBytes === 0) {
+            resolvedSizeBytes = appended.meta.estimatedBytes;
+          }
+          const mb = (appended.meta.estimatedBytes / (1024 * 1024)).toFixed(1);
           clientId = String(appended.nzbId);
           status = 'downloading';
-          dispatchNote = `Dispatched to NZBGet (NZBID #${appended.nzbId}).`;
+          dispatchNote = `Dispatched ${appended.filename} to NZBGet [${appended.category}] (NZBID #${appended.nzbId} · ${appended.meta.fileCount} files, ${appended.meta.segmentCount} segments, ~${mb} MB).`;
         } catch (err) {
+          if (err instanceof NzbFetchValidationError) {
+            logActivity({
+              level: 'warn',
+              component: 'nzbget',
+              message: `Rejected NZB "${title}": ${err.message}`,
+            });
+            return res.status(422).json({
+              error: err.message,
+              httpStatus: err.httpStatus,
+              meta: err.meta,
+            });
+          }
+
+          const validatedMeta = err instanceof NzbGetRpcError ? err.meta : undefined;
+          if (validatedMeta && validatedMeta.estimatedBytes > 0 && resolvedSizeBytes === 0) {
+            resolvedSizeBytes = validatedMeta.estimatedBytes;
+          }
+          const mb = validatedMeta
+            ? (validatedMeta.estimatedBytes / (1024 * 1024)).toFixed(1)
+            : '0.0';
           clientId = `staged-${crypto.randomInt(1000, 9999)}`;
           status = 'queued';
-          dispatchNote = `Queued locally; NZBGet daemon unreachable (${err instanceof Error ? err.message : 'offline'}).`;
+          dispatchNote = `Validated NZB [${category}] (${validatedMeta?.fileCount ?? 0} files, ${validatedMeta?.segmentCount ?? 0} segments, ~${mb} MB); queued locally (${err instanceof Error ? err.message : 'NZBGet RPC unreachable'}).`;
         }
       } else {
+        const torrentCheck = await validateTorrentLink(dispatchUrl);
+        if (!torrentCheck.valid) {
+          logActivity({
+            level: 'warn',
+            component: 'qbittorrent',
+            message: `Rejected torrent "${title}": ${torrentCheck.reason ?? 'Invalid torrent/magnet link'}`,
+          });
+          return res.status(422).json({
+            error: torrentCheck.reason ?? 'Invalid torrent or magnet download link.',
+            status: 'INVALID_TORRENT',
+          });
+        }
+
         const qbit = new QBittorrentClient(config.torrent.qbittorrent);
         try {
           const added = await qbit.addTorrent(
-            safeUrl,
+            dispatchUrl,
             path.resolve(process.cwd(), stagingBase, 'torrents'),
             config.torrent.qbittorrent.category
           );
-          clientId = added.infoHash || infoHash || crypto.createHash('sha1').update(safeUrl).digest('hex');
+          clientId =
+            added.infoHash ||
+            torrentCheck.infoHash ||
+            infoHash ||
+            crypto.createHash('sha1').update(sanitizedUrl).digest('hex');
           status = 'downloading';
-          dispatchNote = `Dispatched to qBittorrent (hash ${clientId.slice(0, 12)}).`;
+          dispatchNote = `Validated & dispatched to qBittorrent (hash ${clientId.slice(0, 12)}).`;
         } catch (err) {
-          clientId = infoHash || crypto.createHash('sha1').update(safeUrl).digest('hex');
+          clientId =
+            torrentCheck.infoHash ||
+            infoHash ||
+            crypto.createHash('sha1').update(sanitizedUrl).digest('hex');
           status = 'queued';
-          dispatchNote = `Queued locally; qBittorrent daemon unreachable (${err instanceof Error ? err.message : 'offline'}).`;
+          dispatchNote = `Validated ${torrentCheck.kind === 'magnet' ? 'magnet URI' : '.torrent payload'}; queued locally (${err instanceof Error ? err.message : 'qBittorrent offline'}).`;
         }
       }
 
@@ -248,8 +333,8 @@ async function createApp() {
         media_type: mediaType,
         indexer_name: indexerName,
         release_guid: releaseGuid,
-        download_url: safeUrl,
-        size_bytes: Number.isFinite(sizeBytes) ? sizeBytes : 0,
+        download_url: sanitizedUrl,
+        size_bytes: resolvedSizeBytes,
         protocol,
         client_id: clientId,
         status,
@@ -340,26 +425,44 @@ async function createApp() {
     let clientId = item.client_id;
     let note = '';
 
+    const retryDispatchUrl = attachIndexerAuthToDownloadUrl(
+      item.download_url,
+      config,
+      undefined,
+      item.indexer_name
+    );
+
     if (item.protocol === 'usenet') {
       const nzbget = new NZBGetClient(config.usenet.nzbget);
+      const category = mapMediaTypeToNzbGetCategory(item.media_type, config.usenet.nzbget.category);
+
       try {
-        const appended = await nzbget.appendNzb(
-          item.title,
-          item.download_url,
-          config.usenet.nzbget.category
-        );
+        const appended = await nzbget.appendNzb(item.title, retryDispatchUrl, {
+          mediaType: item.media_type,
+          category,
+          dupeMode: 'FORCE',
+          isRetry: true,
+        });
+        const mb = (appended.meta.estimatedBytes / (1024 * 1024)).toFixed(1);
         clientId = String(appended.nzbId);
         status = 'downloading';
-        note = `Re-submitted to NZBGet (NZBID #${appended.nzbId}).`;
+        note = `Re-submitted ${appended.filename} to NZBGet [${appended.category}, FORCE] (NZBID #${appended.nzbId} · ${appended.meta.fileCount} files, ~${mb} MB).`;
       } catch (err) {
+        if (err instanceof NzbFetchValidationError) {
+          return res.status(422).json({
+            error: `Retry validation failed: ${err.message}`,
+            httpStatus: err.httpStatus,
+            meta: err.meta,
+          });
+        }
         status = 'queued';
-        note = `Retry #${nextRetry} queued locally (${err instanceof Error ? err.message : 'NZBGet offline'}).`;
+        note = `Retry #${nextRetry} validated NZB [${category}] queued locally (${err instanceof Error ? err.message : 'NZBGet RPC unreachable'}).`;
       }
     } else {
       const qbit = new QBittorrentClient(config.torrent.qbittorrent);
       try {
         const added = await qbit.addTorrent(
-          item.download_url,
+          retryDispatchUrl,
           path.resolve(process.cwd(), config.rclone.localStagingDir || './data/staging', 'torrents'),
           config.torrent.qbittorrent.category
         );
@@ -497,6 +600,22 @@ async function createApp() {
       typeof body.notes === 'string' && body.notes.trim().length > 0
         ? body.notes.trim().slice(0, 240)
         : null;
+    let posterUrl: string | null = null;
+    if (typeof body.poster_url === 'string' && body.poster_url.trim().length > 0) {
+      const candidate = body.poster_url.trim();
+      if (candidate.startsWith('/')) {
+        posterUrl = candidate.slice(0, 400);
+      } else {
+        try {
+          const parsed = new URL(candidate);
+          if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+            posterUrl = parsed.toString().slice(0, 500);
+          }
+        } catch {
+          posterUrl = null;
+        }
+      }
+    }
 
     if (!title) {
       return res.status(400).json({ error: 'Title is required.' });
@@ -512,6 +631,7 @@ async function createApp() {
       seasons_count: Number.isFinite(seasonsCount) ? seasonsCount : 1,
       episodes_have: Number.isFinite(episodesHave) ? episodesHave : 0,
       episodes_total: Number.isFinite(episodesTotal) ? episodesTotal : mediaType === 'tv' ? 10 : 1,
+      poster_url: posterUrl,
       imdb_id: imdbId,
       notes,
     });
@@ -594,33 +714,86 @@ async function createApp() {
 
   // ── Multi-Protocol Indexer Search ───────────────────────────────────────────
   app.get('/api/search', async (req, res) => {
-    const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
-    const rawType = typeof req.query.type === 'string' ? req.query.type : 'search';
-    const type =
-      rawType === 'tvsearch' || rawType === 'movie' ? rawType : 'search';
-    const season = typeof req.query.season === 'string' ? req.query.season : undefined;
-    const ep = typeof req.query.ep === 'string' ? req.query.ep : undefined;
-    const rawProtocol = typeof req.query.protocol === 'string' ? req.query.protocol : 'all';
-    const protocolFilter: 'all' | DownloadProtocol =
-      rawProtocol === 'usenet' || rawProtocol === 'torrent' ? rawProtocol : 'all';
+    try {
+      const q = typeof req.query.q === 'string' ? req.query.q.trim() : '';
+      const rawType = typeof req.query.type === 'string' ? req.query.type : 'search';
+      const type =
+        rawType === 'tvsearch' || rawType === 'movie' ? rawType : 'search';
+      const season = typeof req.query.season === 'string' ? req.query.season : undefined;
+      const ep = typeof req.query.ep === 'string' ? req.query.ep : undefined;
+      const rawProtocol = typeof req.query.protocol === 'string' ? req.query.protocol : 'all';
+      const protocolFilter: 'all' | DownloadProtocol =
+        rawProtocol === 'usenet' || rawProtocol === 'torrent' ? rawProtocol : 'all';
 
-    const config = loadConfig();
-    const response = await searchAllIndexers(config, {
-      query: q,
-      type,
-      season,
-      ep,
-      protocolFilter,
-      limitPerIndexer: 40,
-    });
+      const config = loadConfig();
+      const response = await searchAllIndexers(config, {
+        query: q,
+        type,
+        season,
+        ep,
+        protocolFilter,
+        limitPerIndexer: 40,
+      });
 
-    logActivity({
-      level: 'info',
-      component: 'indexer',
-      message: `Searched ${response.indexerStatus.filter((s) => s.status !== 'skipped').length} indexer(s) for "${q || '*'}" (t=${type}); ${response.results.length} release(s) returned.`,
-    });
+      logActivity({
+        level: 'info',
+        component: 'indexer',
+        message: `Searched ${response.indexerStatus.filter((s) => s.status !== 'skipped').length} indexer(s) for "${q || '*'}" (t=${type}); ${response.results.length} release(s) returned.`,
+      });
 
-    return res.json(response);
+      return res.json(response);
+    } catch (err) {
+      const message =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : 'Indexer search failed unexpectedly.';
+      return res.status(500).json({ error: message });
+    }
+  });
+
+  // ── Download Link Pre-Flight Validator (NZB XML + Torrent/Magnet) ───────────
+  app.post('/api/validate-link', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const body = req.body as Record<string, unknown>;
+      const rawUrl = typeof body.downloadUrl === 'string' ? body.downloadUrl.trim() : '';
+      const protocol: DownloadProtocol = body.protocol === 'torrent' ? 'torrent' : 'usenet';
+      const indexerId =
+        typeof body.indexerId === 'string' && body.indexerId.trim().length > 0
+          ? body.indexerId.trim().slice(0, 120)
+          : undefined;
+      const indexerName =
+        typeof body.indexerName === 'string' && body.indexerName.trim().length > 0
+          ? body.indexerName.trim().slice(0, 120)
+          : undefined;
+
+      if (!rawUrl) {
+        return res.status(400).json({
+          valid: false,
+          protocol,
+          status: protocol === 'torrent' ? 'INVALID_TORRENT' : 'FETCH_FAILED',
+          reason: 'Download URL or magnet URI is required.',
+          checkedAt: new Date().toISOString(),
+        });
+      }
+
+      const safeUrl = validateReleaseDownloadUrl(rawUrl);
+      const authUrl = attachIndexerAuthToDownloadUrl(safeUrl, config, indexerId, indexerName);
+      const result = await validateDownloadLink(authUrl, protocol);
+      return res.json(result);
+    } catch (err) {
+      const msg =
+        err instanceof Error && err.message.trim().length > 0
+          ? err.message.trim()
+          : 'Download link validation failed.';
+      return res.status(400).json({
+        valid: false,
+        protocol: 'usenet',
+        status: 'FETCH_FAILED',
+        reason: msg,
+        checkedAt: new Date().toISOString(),
+      });
+    }
   });
 
   // ── Seeding Cleanup Sweep ───────────────────────────────────────────────────
@@ -643,6 +816,167 @@ async function createApp() {
     return res.json({ ok: true });
   });
 
+  // ── Discover, Upcoming Calendar & Trailers ─────────────────────────────────
+  app.get('/api/discover', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+      const feed = await getDiscoverFeed(config, { forceRefresh });
+      return res.json(feed);
+    } catch (err) {
+      return res.status(500).json({
+        error:
+          err instanceof Error && err.message.trim()
+            ? err.message.trim()
+            : 'Unable to load discovery feed.',
+      });
+    }
+  });
+
+  app.get('/api/discover/trailer', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 180) : '';
+      const mediaType: 'movie' | 'tv' = req.query.mediaType === 'tv' ? 'tv' : 'movie';
+      const rawTmdbId = typeof req.query.tmdbId === 'string' ? parsePositiveId(req.query.tmdbId) : null;
+
+      if (!title && !rawTmdbId) {
+        return res.status(400).json({ ok: false, message: 'Title or TMDB ID is required.' });
+      }
+
+      const result = await lookupItemTrailer(config, {
+        title,
+        mediaType,
+        tmdbId: rawTmdbId ?? undefined,
+      });
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error && err.message.trim() ? err.message.trim() : 'Trailer lookup failed.',
+      });
+    }
+  });
+
+  app.post('/api/apis/test', async (req, res) => {
+    const config = loadConfig();
+    const body = req.body as Record<string, unknown>;
+    const provider = body.provider as keyof ExternalApisConfig | undefined;
+    const validProviders = new Set<keyof ExternalApisConfig>([
+      'tvmaze',
+      'tmdb',
+      'watchmode',
+      'trakt',
+      'omdb',
+      'moviegasm',
+    ]);
+
+    if (!provider || !validProviders.has(provider)) {
+      return res.status(400).json({ ok: false, message: 'Unknown external API provider.' });
+    }
+
+    const draft = (body.draft as Record<string, unknown> | undefined) ?? {};
+    const merged: ExternalApisConfig = {
+      tvmaze: {
+        ...config.apis.tvmaze,
+        ...(provider === 'tvmaze'
+          ? {
+              baseUrl:
+                typeof draft.baseUrl === 'string' && draft.baseUrl.trim()
+                  ? draft.baseUrl.trim()
+                  : config.apis.tvmaze.baseUrl,
+              country:
+                typeof draft.country === 'string' && /^[A-Za-z]{2}$/.test(draft.country.trim())
+                  ? draft.country.trim().toUpperCase()
+                  : config.apis.tvmaze.country,
+              apiKey:
+                typeof draft.apiKey === 'string' && draft.apiKey !== SECRET_MASK
+                  ? draft.apiKey.trim()
+                  : config.apis.tvmaze.apiKey,
+            }
+          : {}),
+      },
+      tmdb: {
+        ...config.apis.tmdb,
+        ...(provider === 'tmdb'
+          ? {
+              apiKey:
+                typeof draft.apiKey === 'string' && draft.apiKey !== SECRET_MASK
+                  ? draft.apiKey.trim()
+                  : config.apis.tmdb.apiKey,
+              region:
+                typeof draft.region === 'string' && /^[A-Za-z]{2}$/.test(draft.region.trim())
+                  ? draft.region.trim().toUpperCase()
+                  : config.apis.tmdb.region,
+              language:
+                typeof draft.language === 'string' && draft.language.trim()
+                  ? draft.language.trim()
+                  : config.apis.tmdb.language,
+            }
+          : {}),
+      },
+      watchmode: {
+        ...config.apis.watchmode,
+        ...(provider === 'watchmode'
+          ? {
+              apiKey:
+                typeof draft.apiKey === 'string' && draft.apiKey !== SECRET_MASK
+                  ? draft.apiKey.trim()
+                  : config.apis.watchmode.apiKey,
+              regions:
+                typeof draft.regions === 'string' && draft.regions.trim()
+                  ? draft.regions.trim().toUpperCase()
+                  : config.apis.watchmode.regions,
+            }
+          : {}),
+      },
+      trakt: {
+        ...config.apis.trakt,
+        ...(provider === 'trakt'
+          ? {
+              clientId:
+                typeof draft.clientId === 'string' && draft.clientId !== SECRET_MASK
+                  ? draft.clientId.trim()
+                  : config.apis.trakt.clientId,
+            }
+          : {}),
+      },
+      omdb: {
+        ...config.apis.omdb,
+        ...(provider === 'omdb'
+          ? {
+              apiKey:
+                typeof draft.apiKey === 'string' && draft.apiKey !== SECRET_MASK
+                  ? draft.apiKey.trim()
+                  : config.apis.omdb.apiKey,
+            }
+          : {}),
+      },
+      moviegasm: {
+        ...config.apis.moviegasm,
+        ...(provider === 'moviegasm'
+          ? {
+              name:
+                typeof draft.name === 'string' && draft.name.trim()
+                  ? draft.name.trim()
+                  : config.apis.moviegasm.name,
+              baseUrl:
+                typeof draft.baseUrl === 'string'
+                  ? draft.baseUrl.trim()
+                  : config.apis.moviegasm.baseUrl,
+              apiKey:
+                typeof draft.apiKey === 'string' && draft.apiKey !== SECRET_MASK
+                  ? draft.apiKey.trim()
+                  : config.apis.moviegasm.apiKey,
+            }
+          : {}),
+      },
+    };
+
+    const result = await testExternalApi(provider, merged);
+    return res.json(result);
+  });
+
   // ── Configuration (./data/config.json) ──────────────────────────────────────
   app.get('/api/config', (_req, res) => {
     const config = loadConfig();
@@ -657,6 +991,7 @@ async function createApp() {
   app.put('/api/config', (req, res) => {
     try {
       const saved = saveConfig(req.body);
+      clearDiscoverCache();
       logActivity({
         level: 'info',
         component: 'queue',
@@ -680,23 +1015,82 @@ async function createApp() {
     const target = body.target;
 
     if (target === 'nzbget') {
-      const client = new NZBGetClient(config.usenet.nzbget);
+      const draft = (body.draft as Record<string, unknown> | undefined) ?? {};
+      const nzbgetCfg = {
+        ...config.usenet.nzbget,
+        url: typeof draft.url === 'string' && draft.url.trim() ? draft.url.trim() : config.usenet.nzbget.url,
+        username:
+          typeof draft.username === 'string' ? draft.username.trim() : config.usenet.nzbget.username,
+        password:
+          typeof draft.password === 'string' && draft.password !== SECRET_MASK
+            ? draft.password
+            : config.usenet.nzbget.password,
+      };
+      const client = new NZBGetClient(nzbgetCfg);
       const result = await client.testConnection();
       return res.json(result);
     }
 
     if (target === 'qbittorrent') {
-      const client = new QBittorrentClient(config.torrent.qbittorrent);
+      const draft = (body.draft as Record<string, unknown> | undefined) ?? {};
+      const qbitCfg = {
+        ...config.torrent.qbittorrent,
+        url:
+          typeof draft.url === 'string' && draft.url.trim()
+            ? draft.url.trim()
+            : config.torrent.qbittorrent.url,
+        username:
+          typeof draft.username === 'string'
+            ? draft.username.trim()
+            : config.torrent.qbittorrent.username,
+        password:
+          typeof draft.password === 'string' && draft.password !== SECRET_MASK
+            ? draft.password
+            : config.torrent.qbittorrent.password,
+      };
+      const client = new QBittorrentClient(qbitCfg);
       const result = await client.testConnection();
       return res.json(result);
     }
 
     if (target === 'indexer' && typeof body.indexerId === 'string') {
-      const idx = config.indexers.find((i) => i.id === body.indexerId);
-      if (!idx) {
+      const stored = config.indexers.find((i) => i.id === body.indexerId);
+      const draft = body.draft as Record<string, unknown> | undefined;
+
+      if (!stored && !draft) {
         return res.status(404).json({ ok: false, message: 'Indexer not found in config.json.' });
       }
-      const result = await testIndexerConnection(idx);
+
+      const candidate = {
+        id: body.indexerId,
+        name:
+          typeof draft?.name === 'string' && draft.name.trim()
+            ? draft.name.trim()
+            : stored?.name ?? 'Indexer',
+        url:
+          typeof draft?.url === 'string'
+            ? draft.url.trim()
+            : stored?.url ?? '',
+        apiKey:
+          typeof draft?.apiKey === 'string'
+            ? draft.apiKey === SECRET_MASK
+              ? stored?.apiKey ?? ''
+              : draft.apiKey.trim()
+            : stored?.apiKey ?? '',
+        protocol: (draft?.protocol === 'torznab'
+          ? 'torznab'
+          : draft?.protocol === 'newznab'
+            ? 'newznab'
+            : stored?.protocol ?? 'newznab') as 'newznab' | 'torznab',
+        enabled: stored?.enabled ?? true,
+        priority: stored?.priority ?? 1,
+        rssOnly:
+          draft?.rssOnly !== undefined ? Boolean(draft.rssOnly) : Boolean(stored?.rssOnly),
+        rssUrl:
+          typeof draft?.rssUrl === 'string' ? draft.rssUrl.trim() : stored?.rssUrl,
+      };
+
+      const result = await testIndexerConnection(candidate);
       return res.json(result);
     }
 
@@ -708,7 +1102,10 @@ async function createApp() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: {
+        middlewareMode: true,
+        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);
@@ -725,7 +1122,7 @@ async function createApp() {
     });
   }
 
-  const port = Number(process.env.PORT || 3000);
+  const port = isProduction ? Number(process.env.PORT || 3000) : 3000;
   app.listen(port, '0.0.0.0', () => {
     console.log(`Vault Engine listening on http://0.0.0.0:${port}`);
   });

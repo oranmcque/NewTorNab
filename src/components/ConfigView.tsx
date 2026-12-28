@@ -9,7 +9,8 @@ interface ConfigViewProps {
   onSave: (next: EngineConfig) => Promise<void>;
   onTestClient: (
     target: 'nzbget' | 'qbittorrent' | 'indexer',
-    indexerId?: string
+    indexerId?: string,
+    draft?: unknown
   ) => Promise<{ ok: boolean; message: string }>;
 }
 
@@ -49,11 +50,12 @@ export function ConfigView({ config, exampleConfig, onSave, onTestClient }: Conf
   const runTest = async (
     key: string,
     target: 'nzbget' | 'qbittorrent' | 'indexer',
-    id?: string
+    id?: string,
+    draftPayload?: unknown
   ) => {
     setTestingKey(key);
     try {
-      const result = await onTestClient(target, id);
+      const result = await onTestClient(target, id, draftPayload);
       setTestMessages((prev) => ({ ...prev, [key]: result }));
     } finally {
       setTestingKey(null);
@@ -283,7 +285,7 @@ export function ConfigView({ config, exampleConfig, onSave, onTestClient }: Conf
                   <button
                     type="button"
                     disabled={testingKey === 'nzbget'}
-                    onClick={() => runTest('nzbget', 'nzbget')}
+                    onClick={() => runTest('nzbget', 'nzbget', undefined, draft.usenet.nzbget)}
                     className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-[#222a36] bg-[#090c11] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:text-cyan-300 disabled:opacity-50"
                   >
                     <Wifi className="h-3.5 w-3.5" />
@@ -506,7 +508,9 @@ export function ConfigView({ config, exampleConfig, onSave, onTestClient }: Conf
                   <button
                     type="button"
                     disabled={testingKey === 'qbittorrent'}
-                    onClick={() => runTest('qbittorrent', 'qbittorrent')}
+                    onClick={() =>
+                      runTest('qbittorrent', 'qbittorrent', undefined, draft.torrent.qbittorrent)
+                    }
                     className="inline-flex w-full items-center justify-center gap-1.5 rounded border border-[#222a36] bg-[#090c11] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:text-cyan-300 disabled:opacity-50"
                   >
                     <Wifi className="h-3.5 w-3.5" />
@@ -675,7 +679,7 @@ export function ConfigView({ config, exampleConfig, onSave, onTestClient }: Conf
                       <button
                         type="button"
                         disabled={testingKey === idx.id}
-                        onClick={() => runTest(idx.id, 'indexer', idx.id)}
+                        onClick={() => runTest(idx.id, 'indexer', idx.id, idx)}
                         className="rounded border border-[#222a36] bg-[#090c11] px-2.5 py-1 text-xs font-medium text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300 disabled:opacity-50"
                       >
                         {testingKey === idx.id ? 'Testing...' : 'Test'}

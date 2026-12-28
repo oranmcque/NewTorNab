@@ -1,6 +1,11 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import type { EngineConfig, IndexerConfig, SeedGateMode } from './types.ts';
+import type {
+  EngineConfig,
+  ExternalApisConfig,
+  IndexerConfig,
+  SeedGateMode,
+} from './types.ts';
 
 export const SECRET_MASK = '••••••••';
 
@@ -60,6 +65,43 @@ export function getDefaultConfig(): EngineConfig {
       dryRun: true,
       transfers: 4,
       bwLimit: '',
+    },
+    apis: getDefaultExternalApis(),
+  };
+}
+
+export function getDefaultExternalApis(): ExternalApisConfig {
+  return {
+    tvmaze: {
+      enabled: true,
+      baseUrl: 'https://api.tvmaze.com',
+      country: 'US',
+      apiKey: '',
+    },
+    tmdb: {
+      enabled: false,
+      apiKey: '',
+      region: 'US',
+      language: 'en-US',
+    },
+    watchmode: {
+      enabled: false,
+      apiKey: '',
+      regions: 'US',
+    },
+    trakt: {
+      enabled: false,
+      clientId: '',
+    },
+    omdb: {
+      enabled: false,
+      apiKey: '',
+    },
+    moviegasm: {
+      enabled: false,
+      name: 'Phoenikz / MovieGasm Feed',
+      baseUrl: '',
+      apiKey: '',
     },
   };
 }
@@ -176,6 +218,68 @@ export function normalizeConfig(input: Partial<EngineConfig>): EngineConfig {
           ? input.rclone.bwLimit.trim()
           : '',
     },
+    apis: normalizeExternalApis(input.apis),
+  };
+}
+
+function normalizeExternalApis(input?: Partial<ExternalApisConfig>): ExternalApisConfig {
+  const defaults = getDefaultExternalApis();
+  const country =
+    typeof input?.tvmaze?.country === 'string' && /^[A-Za-z]{2}$/.test(input.tvmaze.country.trim())
+      ? input.tvmaze.country.trim().toUpperCase()
+      : defaults.tvmaze.country;
+  const region =
+    typeof input?.tmdb?.region === 'string' && /^[A-Za-z]{2}$/.test(input.tmdb.region.trim())
+      ? input.tmdb.region.trim().toUpperCase()
+      : defaults.tmdb.region;
+  const language =
+    typeof input?.tmdb?.language === 'string' && /^[a-zA-Z]{2}(?:-[a-zA-Z]{2})?$/.test(input.tmdb.language.trim())
+      ? input.tmdb.language.trim()
+      : defaults.tmdb.language;
+
+  return {
+    tvmaze: {
+      enabled: input?.tvmaze?.enabled !== undefined ? Boolean(input.tvmaze.enabled) : defaults.tvmaze.enabled,
+      baseUrl:
+        typeof input?.tvmaze?.baseUrl === 'string' && input.tvmaze.baseUrl.trim()
+          ? input.tvmaze.baseUrl.trim()
+          : defaults.tvmaze.baseUrl,
+      country,
+      apiKey: typeof input?.tvmaze?.apiKey === 'string' ? input.tvmaze.apiKey.trim() : '',
+    },
+    tmdb: {
+      enabled: input?.tmdb?.enabled !== undefined ? Boolean(input.tmdb.enabled) : defaults.tmdb.enabled,
+      apiKey: typeof input?.tmdb?.apiKey === 'string' ? input.tmdb.apiKey.trim() : '',
+      region,
+      language,
+    },
+    watchmode: {
+      enabled:
+        input?.watchmode?.enabled !== undefined ? Boolean(input.watchmode.enabled) : defaults.watchmode.enabled,
+      apiKey: typeof input?.watchmode?.apiKey === 'string' ? input.watchmode.apiKey.trim() : '',
+      regions:
+        typeof input?.watchmode?.regions === 'string' && input.watchmode.regions.trim()
+          ? input.watchmode.regions.trim().toUpperCase().slice(0, 32)
+          : defaults.watchmode.regions,
+    },
+    trakt: {
+      enabled: input?.trakt?.enabled !== undefined ? Boolean(input.trakt.enabled) : defaults.trakt.enabled,
+      clientId: typeof input?.trakt?.clientId === 'string' ? input.trakt.clientId.trim() : '',
+    },
+    omdb: {
+      enabled: input?.omdb?.enabled !== undefined ? Boolean(input.omdb.enabled) : defaults.omdb.enabled,
+      apiKey: typeof input?.omdb?.apiKey === 'string' ? input.omdb.apiKey.trim() : '',
+    },
+    moviegasm: {
+      enabled:
+        input?.moviegasm?.enabled !== undefined ? Boolean(input.moviegasm.enabled) : defaults.moviegasm.enabled,
+      name:
+        typeof input?.moviegasm?.name === 'string' && input.moviegasm.name.trim()
+          ? input.moviegasm.name.trim().slice(0, 100)
+          : defaults.moviegasm.name,
+      baseUrl: typeof input?.moviegasm?.baseUrl === 'string' ? input.moviegasm.baseUrl.trim() : '',
+      apiKey: typeof input?.moviegasm?.apiKey === 'string' ? input.moviegasm.apiKey.trim() : '',
+    },
   };
 }
 
@@ -212,6 +316,25 @@ export function saveConfig(incoming: Partial<EngineConfig>): EngineConfig {
     return idx;
   });
 
+  if (next.apis.tvmaze.apiKey === SECRET_MASK) {
+    next.apis.tvmaze.apiKey = current.apis.tvmaze.apiKey;
+  }
+  if (next.apis.tmdb.apiKey === SECRET_MASK) {
+    next.apis.tmdb.apiKey = current.apis.tmdb.apiKey;
+  }
+  if (next.apis.watchmode.apiKey === SECRET_MASK) {
+    next.apis.watchmode.apiKey = current.apis.watchmode.apiKey;
+  }
+  if (next.apis.trakt.clientId === SECRET_MASK) {
+    next.apis.trakt.clientId = current.apis.trakt.clientId;
+  }
+  if (next.apis.omdb.apiKey === SECRET_MASK) {
+    next.apis.omdb.apiKey = current.apis.omdb.apiKey;
+  }
+  if (next.apis.moviegasm.apiKey === SECRET_MASK) {
+    next.apis.moviegasm.apiKey = current.apis.moviegasm.apiKey;
+  }
+
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf-8');
   return next;
 }
@@ -237,6 +360,32 @@ export function maskConfigSecrets(config: EngineConfig): EngineConfig {
       ...idx,
       apiKey: idx.apiKey ? SECRET_MASK : '',
     })),
+    apis: {
+      tvmaze: {
+        ...config.apis.tvmaze,
+        apiKey: config.apis.tvmaze.apiKey ? SECRET_MASK : '',
+      },
+      tmdb: {
+        ...config.apis.tmdb,
+        apiKey: config.apis.tmdb.apiKey ? SECRET_MASK : '',
+      },
+      watchmode: {
+        ...config.apis.watchmode,
+        apiKey: config.apis.watchmode.apiKey ? SECRET_MASK : '',
+      },
+      trakt: {
+        ...config.apis.trakt,
+        clientId: config.apis.trakt.clientId ? SECRET_MASK : '',
+      },
+      omdb: {
+        ...config.apis.omdb,
+        apiKey: config.apis.omdb.apiKey ? SECRET_MASK : '',
+      },
+      moviegasm: {
+        ...config.apis.moviegasm,
+        apiKey: config.apis.moviegasm.apiKey ? SECRET_MASK : '',
+      },
+    },
   };
 }
 

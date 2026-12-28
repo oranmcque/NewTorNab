@@ -1,6 +1,7 @@
 import React, { useState } from 'react';
-import { X } from 'lucide-react';
-import type { DownloadProtocol, MediaType } from '../types.ts';
+import { ShieldAlert, ShieldCheck, X } from 'lucide-react';
+import { formatBytes } from '../lib/format.ts';
+import type { DownloadLinkValidationResult, DownloadProtocol, MediaType } from '../types.ts';
 
 interface AddReleaseModalProps {
   open: boolean;
@@ -32,9 +33,51 @@ export function AddReleaseModal({
   const [indexerName, setIndexerName] = useState('');
   const [sizeGb, setSizeGb] = useState('12.4');
   const [submitting, setSubmitting] = useState(false);
+  const [validating, setValidating] = useState(false);
+  const [validation, setValidation] = useState<DownloadLinkValidationResult | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   if (!open) return null;
+
+  const handleValidateLink = async () => {
+    if (!downloadUrl.trim()) {
+      setError('Enter an NZB URL, .torrent URL, or magnet URI before validating.');
+      return;
+    }
+    setError(null);
+    setValidating(true);
+    try {
+      const res = await fetch('/api/validate-link', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          downloadUrl: downloadUrl.trim(),
+          protocol,
+          indexerName: indexerName.trim() || undefined,
+        }),
+      });
+      const data = (await res.json()) as DownloadLinkValidationResult;
+      setValidation(data);
+      if (data.valid) {
+        if (!title.trim() && data.title) {
+          setTitle(data.title);
+        }
+        if (data.estimatedBytes && data.estimatedBytes > 0) {
+          setSizeGb((data.estimatedBytes / 1024 ** 3).toFixed(2));
+        }
+      }
+    } catch (err) {
+      setValidation({
+        valid: false,
+        protocol,
+        status: 'FETCH_FAILED',
+        reason: err instanceof Error ? err.message : 'Unable to validate link.',
+        checkedAt: new Date().toISOString(),
+      });
+    } finally {
+      setValidating(false);
+    }
+  };
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -141,15 +184,29 @@ export function AddReleaseModal({
           </div>
 
           <div>
-            <label htmlFor="release-url" className="mb-1.5 block text-xs font-medium text-slate-300">
-              {protocol === 'torrent' ? 'Torrent URL or Magnet URI' : 'NZB Download URL'}
-            </label>
+            <div className="mb-1.5 flex items-center justify-between gap-2">
+              <label htmlFor="release-url" className="block text-xs font-medium text-slate-300">
+                {protocol === 'torrent' ? 'Torrent URL or Magnet URI' : 'NZB Download URL'}
+              </label>
+              <button
+                type="button"
+                disabled={validating || !downloadUrl.trim()}
+                onClick={handleValidateLink}
+                className="inline-flex items-center gap-1 rounded border border-cyan-500/45 bg-cyan-500/10 px-2.5 py-0.5 font-mono text-[11px] font-medium text-cyan-300 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20 disabled:opacity-45"
+              >
+                <ShieldCheck className="h-3 w-3" />
+                {validating ? 'Validating...' : 'Validate Link'}
+              </button>
+            </div>
             <input
               id="release-url"
               type="text"
               required
               value={downloadUrl}
-              onChange={(e) => setDownloadUrl(e.target.value)}
+              onChange={(e) => {
+                setDownloadUrl(e.target.value);
+                setValidation(null);
+              }}
               placeholder={
                 protocol === 'torrent'
                   ? 'magnet:?xt=urn:btih:... or https://tracker.example/download.torrent'
@@ -157,6 +214,46 @@ export function AddReleaseModal({
               }
               className="w-full rounded border border-[#222a36] bg-[#090c11] px-3 py-2 font-mono text-xs text-slate-100 placeholder:text-slate-500 focus:border-cyan-400 focus:outline-none"
             />
+
+            {validation && (
+              <div
+                className={`mt-2 flex items-start gap-2 rounded border px-3 py-2 font-mono text-[11px] ${
+                  validation.valid
+                    ? 'border-emerald-500/35 bg-emerald-500/10 text-emerald-300'
+                    : 'border-rose-500/40 bg-rose-500/10 text-rose-300'
+                }`}
+              >
+                {validation.valid ? (
+                  <ShieldCheck className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                ) : (
+                  <ShieldAlert className="mt-0.5 h-3.5 w-3.5 shrink-0" />
+                )}
+                <div className="min-w-0">
+                  {validation.valid ? (
+                    validation.protocol === 'usenet' ? (
+                      <span>
+                        Valid NZB: {validation.fileCount ?? 0} files,{' '}
+                        {(validation.segmentCount ?? 0).toLocaleString()} segments
+                        {validation.estimatedBytes
+                          ? ` (~${formatBytes(validation.estimatedBytes)})`
+                          : ''}
+                        {validation.hasPassword ? ' · Passworded' : ''}
+                      </span>
+                    ) : (
+                      <span>
+                        Valid {validation.infoHash ? 'Magnet URI' : '.torrent payload'}
+                        {validation.trackerCount !== undefined
+                          ? ` (${validation.trackerCount} tracker${validation.trackerCount === 1 ? '' : 's'})`
+                          : ''}
+                        {validation.infoHash ? ` · ${validation.infoHash.slice(0, 16)}…` : ''}
+                      </span>
+                    )
+                  ) : (
+                    <span>{validation.reason || 'Download link failed validation.'}</span>
+                  )}
+                </div>
+              </div>
+            )}
           </div>
 
           <div className="grid grid-cols-3 gap-3">
