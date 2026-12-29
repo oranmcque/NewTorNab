@@ -1,3 +1,4 @@
+import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -1099,15 +1100,19 @@ async function createApp() {
 
   // ── Vite Dev Middleware / Static Production Assets ──────────────────────────
   const isProduction = process.env.NODE_ENV === 'production';
+  let viteServer: { close: () => Promise<void> } | null = null;
+
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
       server: {
         middlewareMode: true,
-        hmr: process.env.DISABLE_HMR === 'true' ? false : undefined,
+        hmr: false,
+        watch: null,
       },
       appType: 'spa',
     });
+    viteServer = vite;
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
@@ -1122,10 +1127,39 @@ async function createApp() {
     });
   }
 
-  const port = isProduction ? Number(process.env.PORT || 3000) : 3000;
-  app.listen(port, '0.0.0.0', () => {
+  const portFlagIndex = process.argv.indexOf('--port');
+  const cliPort =
+    portFlagIndex !== -1 && process.argv[portFlagIndex + 1]
+      ? Number(process.argv[portFlagIndex + 1])
+      : NaN;
+  const platformDefaultPort = Number(process.env.DEFAULT_APP_PORT);
+  const envPort = Number(process.env.PORT);
+
+  const port =
+    Number.isFinite(cliPort) && cliPort > 0
+      ? cliPort
+      : !isProduction && Number.isFinite(platformDefaultPort) && platformDefaultPort > 0
+        ? platformDefaultPort
+        : Number.isFinite(envPort) && envPort > 0
+          ? envPort
+          : 5000;
+
+  const httpServer = app.listen(port, '0.0.0.0', () => {
     console.log(`Vault Engine listening on http://0.0.0.0:${port}`);
   });
+
+  const shutdown = () => {
+    httpServer.close(() => {
+      if (viteServer) {
+        void viteServer.close().finally(() => process.exit(0));
+      } else {
+        process.exit(0);
+      }
+    });
+  };
+
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
 }
 
 createApp().catch((err) => {

@@ -1,5 +1,13 @@
-import { listLibrary } from './db.ts';
-import type { DiscoverFeedResponse, DiscoverItem, EngineConfig, ExternalApisConfig } from './types.ts';
+import { listLibrary, listQueue } from './db.ts';
+import type {
+  DiscoverFeedResponse,
+  DiscoverItem,
+  EngineConfig,
+  ExternalApisConfig,
+  LibraryItem,
+  QueueItem,
+  QueueStatus,
+} from './types.ts';
 import { validateEndpointUrl } from './urlGuard.ts';
 
 interface CacheEntry {
@@ -83,6 +91,7 @@ interface TvmazeEpisodeRaw {
   number?: number | null;
   airdate?: string;
   airtime?: string;
+  airstamp?: string;
   summary?: string | null;
   show?: {
     id: number;
@@ -116,6 +125,70 @@ interface TvmazeEpisodeRaw {
   };
 }
 
+const NOISE_SHOW_TYPES = new Set([
+  'talk show',
+  'news',
+  'game show',
+  'sports',
+  'panel show',
+  'variety',
+]);
+
+const NOISE_GENRES = new Set([
+  'sports',
+  'news',
+  'talk',
+  'talk show',
+  'game-show',
+  'game show',
+  'soap',
+  'daytime',
+]);
+
+const NOISE_TITLE_PATTERN =
+  /\b(general hospital|days of our lives|young and the restless|bold and the beautiful|beyond the gates|coronation street|eastenders|emmerdale|hollyoaks|home and away|neighbours|shortland street|the view|the talk|kelly clarkson|drew barrymore|jennifer hudson|tamron hall|live with kelly|kelly and mark|today show|good morning america|cbs mornings|gma3|access hollywood|entertainment tonight|inside edition|people'?s court|judge judy|judge mathis|divorce court|hot bench|price is right|let'?s make a deal|wheel of fortune|jeopardy|family feud|deal or no deal|25 words or less|press your luck|nightly news|world news tonight|evening news|newshour|meet the press|face the nation|sportscenter|first take|undisputed|pat mcafee|pardon the interruption|around the horn|good morning football|nfl live|nba today|nhl tonight|mlb tonight|tonight show|late show with|jimmy kimmel|late night with|daily show|watch what happens live|gutfeld|bowl game|\bbowl\b|college football|college basketball|ncaa|nfl|nba|nhl|mlb|mls|ufc|wwe|aew|nascar|formula 1|premier league|champions league|la liga|bundesliga|serie a|pga tour|lpga|sunday night football|monday night football|thursday night football|football night|hockey night|friday night smackdown|monday night raw|aew dynamite|aew collision|wrestling|boxing|vs\.)\b/i;
+
+function detectDaytimeNoise(
+  item: Pick<DiscoverItem, 'mediaType' | 'title' | 'subtitle' | 'airTime' | 'genres' | 'network'>,
+  showType?: string
+): boolean {
+  if (item.mediaType !== 'tv') return false;
+
+  const typeNorm = (showType ?? '').trim().toLowerCase();
+  if (typeNorm && NOISE_SHOW_TYPES.has(typeNorm)) {
+    return true;
+  }
+
+  if (Array.isArray(item.genres)) {
+    for (const g of item.genres) {
+      if (NOISE_GENRES.has(g.trim().toLowerCase())) {
+        return true;
+      }
+    }
+  }
+
+  const combinedText = `${item.title} ${item.subtitle ?? ''}`;
+  if (NOISE_TITLE_PATTERN.test(combinedText)) {
+    return true;
+  }
+
+  // Daytime broadcast heuristic (06:00–17:59) for non-scripted / non-animation network TV
+  if (item.airTime && /^\d{2}:\d{2}/.test(item.airTime)) {
+    const hour = Number(item.airTime.slice(0, 2));
+    if (
+      Number.isFinite(hour) &&
+      hour >= 6 &&
+      hour < 18 &&
+      typeNorm !== 'scripted' &&
+      typeNorm !== 'animation'
+    ) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 function mapTvmazeEpisode(raw: TvmazeEpisodeRaw, fallbackDate: string): DiscoverItem | null {
   const show = raw.show ?? raw._embedded?.show;
   if (!show?.name) return null;
@@ -125,8 +198,10 @@ function mapTvmazeEpisode(raw: TvmazeEpisodeRaw, fallbackDate: string): Discover
   const subtitle = epCode && raw.name ? `${epCode} · ${raw.name}` : raw.name || epCode;
   const network = show.network?.name || show.webChannel?.name || 'Broadcast';
   const year = show.premiered ? Number(show.premiered.slice(0, 4)) : undefined;
+  const genres = Array.isArray(show.genres) ? show.genres.slice(0, 3) : undefined;
+  const showType = show.type || undefined;
 
-  return {
+  const base: DiscoverItem = {
     id: `tvmaze-${raw.id}-${show.id}`,
     title: show.name,
     mediaType: 'tv',
@@ -134,15 +209,22 @@ function mapTvmazeEpisode(raw: TvmazeEpisodeRaw, fallbackDate: string): Discover
     episodeCode: epCode,
     releaseDate,
     airTime: raw.airtime || undefined,
+    airStamp: raw.airstamp || undefined,
+    showType,
     network,
     posterUrl: isSafeMediaUrl(show.image?.medium || show.image?.original),
     backdropUrl: isSafeMediaUrl(show.image?.original || show.image?.medium),
     overview: stripHtmlTags(raw.summary || show.summary) || undefined,
     rating: typeof show.rating?.average === 'number' ? show.rating.average : null,
     year: Number.isFinite(year) ? year : undefined,
-    genres: Array.isArray(show.genres) ? show.genres.slice(0, 3) : undefined,
+    genres,
     imdbId: show.externals?.imdb ?? null,
     source: 'tvmaze',
+  };
+
+  return {
+    ...base,
+    isDaytimeNoise: detectDaytimeNoise(base, showType),
   };
 }
 
@@ -159,11 +241,14 @@ function isPreferredWebEpisode(raw: TvmazeEpisodeRaw, country: string): boolean 
 
 function scoreTvShow(item: DiscoverItem, raw?: TvmazeEpisodeRaw): number {
   let score = 0;
+  if (item.isDaytimeNoise) score -= 75;
   if (item.posterUrl) score += 25;
-  if (item.rating) score += item.rating * 4;
-  const showType = (raw?.show?.type ?? raw?._embedded?.show?.type ?? '').toLowerCase();
-  if (showType === 'scripted' || showType === 'animation') score += 30;
-  if (showType === 'news' || showType === 'talk show' || showType === 'game show') score -= 25;
+  if (item.rating) score += item.rating * 5;
+  const showType = (raw?.show?.type ?? raw?._embedded?.show?.type ?? item.showType ?? '').toLowerCase();
+  if (showType === 'scripted' || showType === 'animation') score += 35;
+  if (showType === 'news' || showType === 'talk show' || showType === 'game show' || showType === 'sports') {
+    score -= 40;
+  }
   if (item.episodeCode?.endsWith('E01')) score += 15;
   return score;
 }
@@ -211,7 +296,7 @@ async function fetchTvmazeFeeds(cfg: ExternalApisConfig['tvmaze'], todayDate: st
   }
 
   airingScored.sort((a, b) => b.score - a.score);
-  const airingToday = airingScored.slice(0, 24).map((x) => x.item);
+  const airingToday = airingScored.slice(0, 40).map((x) => x.item);
 
   const upcomingShows: DiscoverItem[] = [];
   const comingSoonShows: DiscoverItem[] = [];
@@ -235,7 +320,7 @@ async function fetchTvmazeFeeds(cfg: ExternalApisConfig['tvmaze'], todayDate: st
       .filter((x): x is { item: DiscoverItem; score: number } => Boolean(x))
       .sort((a, b) => b.score - a.score);
 
-    for (const entry of scored.slice(0, 14)) {
+    for (const entry of scored.slice(0, 26)) {
       const key = `${dayDate}:${entry.item.title.toLowerCase()}:${entry.item.episodeCode ?? ''}`;
       if (!seenUpcoming.has(key)) {
         seenUpcoming.add(key);
@@ -244,6 +329,7 @@ async function fetchTvmazeFeeds(cfg: ExternalApisConfig['tvmaze'], todayDate: st
 
       if (
         dayIndex >= 1 &&
+        !entry.item.isDaytimeNoise &&
         entry.item.posterUrl &&
         !seenComingSoon.has(entry.item.title.toLowerCase())
       ) {
@@ -256,7 +342,7 @@ async function fetchTvmazeFeeds(cfg: ExternalApisConfig['tvmaze'], todayDate: st
   return {
     airingToday,
     upcomingShows,
-    comingSoonShows: comingSoonShows.slice(0, 18),
+    comingSoonShows: comingSoonShows.slice(0, 20),
   };
 }
 
@@ -668,6 +754,79 @@ export function clearDiscoverCache(): void {
   discoverCache = null;
 }
 
+function normalizeMatchTitle(input: string): string {
+  return input
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+const ACTIVE_QUEUE_STATUSES = new Set<QueueStatus>([
+  'queued',
+  'downloading',
+  'moving',
+  'copying',
+  'seeding',
+  'retrying',
+]);
+
+function enrichWithVaultState(
+  items: DiscoverItem[],
+  library: LibraryItem[],
+  queue: QueueItem[]
+): DiscoverItem[] {
+  const libraryByTitle = new Map<string, LibraryItem>();
+  for (const lib of library) {
+    libraryByTitle.set(normalizeMatchTitle(lib.title), lib);
+  }
+
+  const normalizedQueue = queue.map((q) => ({
+    raw: q,
+    normTitle: normalizeMatchTitle(q.title),
+  }));
+
+  return items.map((item) => {
+    const normTitle = normalizeMatchTitle(item.title);
+    const libMatch = libraryByTitle.get(normTitle);
+
+    let matchedQueueStatus: QueueStatus | null = null;
+    let completedOnVault = false;
+
+    if (normTitle.length >= 2) {
+      const escaped = normTitle.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const titleRe = new RegExp(`(^|\\s)${escaped}(\\s|$)`, 'i');
+
+      for (const q of normalizedQueue) {
+        if (!titleRe.test(q.normTitle)) continue;
+        if (ACTIVE_QUEUE_STATUSES.has(q.raw.status)) {
+          matchedQueueStatus = q.raw.status;
+          break;
+        }
+        if (q.raw.status === 'completed' && q.raw.vault_path) {
+          completedOnVault = true;
+        }
+      }
+    }
+
+    const onVault = Boolean(
+      completedOnVault ||
+        (libMatch &&
+          (libMatch.status === 'available' ||
+            Boolean(libMatch.vault_path) ||
+            (libMatch.media_type === 'movie' && libMatch.episodes_have > 0)))
+    );
+
+    return {
+      ...item,
+      isDaytimeNoise: item.isDaytimeNoise ?? detectDaytimeNoise(item, item.showType),
+      inLibrary: Boolean(libMatch),
+      libraryStatus: libMatch?.status ?? null,
+      onVault,
+      queueStatus: matchedQueueStatus,
+    };
+  });
+}
+
 export async function getDiscoverFeed(
   config: EngineConfig,
   options: { forceRefresh?: boolean } = {}
@@ -684,12 +843,9 @@ export async function getDiscoverFeed(
     },
   });
 
-  const libraryTitles = new Set(listLibrary({}).map((item) => item.title.trim().toLowerCase()));
-  const tagLibrary = (items: DiscoverItem[]) =>
-    items.map((item) => ({
-      ...item,
-      inLibrary: libraryTitles.has(item.title.trim().toLowerCase()),
-    }));
+  const libraryRows = listLibrary({});
+  const queueRows = listQueue({});
+  const tagVault = (items: DiscoverItem[]) => enrichWithVaultState(items, libraryRows, queueRows);
 
   if (
     !options.forceRefresh &&
@@ -699,11 +855,11 @@ export async function getDiscoverFeed(
   ) {
     return {
       ...discoverCache.data,
-      airingToday: tagLibrary(discoverCache.data.airingToday),
-      upcomingShows: tagLibrary(discoverCache.data.upcomingShows),
-      comingSoonShows: tagLibrary(discoverCache.data.comingSoonShows),
-      comingSoonMovies: tagLibrary(discoverCache.data.comingSoonMovies),
-      trailers: tagLibrary(discoverCache.data.trailers),
+      airingToday: tagVault(discoverCache.data.airingToday),
+      upcomingShows: tagVault(discoverCache.data.upcomingShows),
+      comingSoonShows: tagVault(discoverCache.data.comingSoonShows),
+      comingSoonMovies: tagVault(discoverCache.data.comingSoonMovies),
+      trailers: tagVault(discoverCache.data.trailers),
     };
   }
 
@@ -900,9 +1056,9 @@ export async function getDiscoverFeed(
     generatedAt: new Date().toISOString(),
     todayDate,
     sources,
-    airingToday: airingToday.slice(0, 24),
-    upcomingShows: upcomingShows.slice(0, 80),
-    comingSoonShows: dedupeByTitle(comingSoonShows).slice(0, 20),
+    airingToday: airingToday.slice(0, 40),
+    upcomingShows: upcomingShows.slice(0, 160),
+    comingSoonShows: dedupeByTitle(comingSoonShows).slice(0, 24),
     comingSoonMovies: dedupeByTitle(comingSoonMovies).slice(0, 24),
     trailers: dedupeByTitle(trailers).slice(0, 18),
   };
@@ -915,11 +1071,11 @@ export async function getDiscoverFeed(
 
   return {
     ...payload,
-    airingToday: tagLibrary(payload.airingToday),
-    upcomingShows: tagLibrary(payload.upcomingShows),
-    comingSoonShows: tagLibrary(payload.comingSoonShows),
-    comingSoonMovies: tagLibrary(payload.comingSoonMovies),
-    trailers: tagLibrary(payload.trailers),
+    airingToday: tagVault(payload.airingToday),
+    upcomingShows: tagVault(payload.upcomingShows),
+    comingSoonShows: tagVault(payload.comingSoonShows),
+    comingSoonMovies: tagVault(payload.comingSoonMovies),
+    trailers: tagVault(payload.trailers),
   };
 }
 

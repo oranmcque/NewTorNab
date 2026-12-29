@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   Ban,
@@ -19,6 +19,7 @@ import { ApisView } from './components/ApisView.tsx';
 import { BlocklistView } from './components/BlocklistView.tsx';
 import { ConfigView } from './components/ConfigView.tsx';
 import { DiscoverHomeView } from './components/DiscoverHomeView.tsx';
+import { createVaultEnricher, HudMicroCalendar } from './components/HudMicroCalendar.tsx';
 import {
   IndexerSearchView,
   type IndexerSearchState,
@@ -69,6 +70,9 @@ export default function App() {
 
   const [discoverFeed, setDiscoverFeed] = useState<DiscoverFeedResponse | null>(null);
   const [loadingDiscover, setLoadingDiscover] = useState(true);
+  const [selectedCalendarDay, setSelectedCalendarDay] = useState<string>('all');
+  const [calendarScopeMode, setCalendarScopeMode] = useState<'followed' | 'all'>('all');
+  const [hideDaytimeNoise, setHideDaytimeNoise] = useState<boolean>(true);
 
   const [indexerSearch, setIndexerSearch] = useState<IndexerSearchState>({
     query: '',
@@ -617,6 +621,26 @@ export default function App() {
     });
   };
 
+  const discoverTodayDate = discoverFeed?.todayDate ?? new Date().toISOString().slice(0, 10);
+
+  const topNavCalendarItems = useMemo(() => {
+    if (!discoverFeed) return [];
+    const enrich = createVaultEnricher(libraryItems, queueItems);
+    const enriched = enrich([...discoverFeed.upcomingShows, ...discoverFeed.comingSoonMovies]);
+    const byId = new Map<string, (typeof enriched)[number]>();
+    for (const item of enriched) {
+      if (hideDaytimeNoise && item.resolvedIsNoise) continue;
+      if (calendarScopeMode === 'followed' && !item.resolvedInLibrary) continue;
+      byId.set(item.id, item);
+    }
+    return Array.from(byId.values());
+  }, [discoverFeed, libraryItems, queueItems, hideDaytimeNoise, calendarScopeMode]);
+
+  const handleSelectTopNavCalendarDay = useCallback((isoDate: string) => {
+    setSelectedCalendarDay(isoDate);
+    setSection('home');
+  }, []);
+
   const usenetEnabled = overview?.protocols.usenetEnabled ?? true;
   const torrentEnabled = overview?.protocols.torrentEnabled ?? true;
 
@@ -731,8 +755,8 @@ export default function App() {
       {/* Main Content Shell */}
       <div className="flex min-w-0 flex-1 flex-col">
         {/* Top Horizontal Cyan-Underlined Navigation Bar matching screenshot */}
-        <header className="sticky top-0 z-20 border-b border-[#1a202b] bg-[#07090d]/95 backdrop-blur-sm">
-          <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-6 px-5 lg:px-8">
+        <header className="sticky top-0 z-30 border-b border-[#1a202b] bg-[#07090d]/95 backdrop-blur-sm">
+          <div className="mx-auto flex h-14 max-w-[1440px] items-center justify-between gap-4 px-5 lg:px-8">
             <div className="flex min-w-0 items-center gap-4">
               <button
                 type="button"
@@ -776,18 +800,28 @@ export default function App() {
               </nav>
             </div>
 
-            <button
-              type="button"
-              onClick={() =>
-                section === 'library' || section === 'home'
-                  ? setAddLibraryOpen(true)
-                  : setAddModalOpen(true)
-              }
-              className="inline-flex items-center gap-1.5 rounded border border-cyan-500/60 bg-cyan-500/10 px-3.5 py-1.5 font-mono text-xs font-medium text-cyan-300 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20 whitespace-nowrap shrink-0"
-            >
-              <Plus className="h-3.5 w-3.5" />
-              {section === 'library' || section === 'home' ? 'Follow Title' : 'Add Release'}
-            </button>
+            <div className="flex shrink-0 items-center gap-2.5">
+              <HudMicroCalendar
+                items={topNavCalendarItems}
+                todayDate={discoverTodayDate}
+                selectedDay={selectedCalendarDay}
+                onSelectDay={handleSelectTopNavCalendarDay}
+                onResetDay={() => setSelectedCalendarDay('all')}
+              />
+
+              <button
+                type="button"
+                onClick={() =>
+                  section === 'library' || section === 'home'
+                    ? setAddLibraryOpen(true)
+                    : setAddModalOpen(true)
+                }
+                className="inline-flex items-center gap-1.5 rounded border border-cyan-500/60 bg-cyan-500/10 px-3.5 py-1.5 font-mono text-xs font-medium text-cyan-300 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20 whitespace-nowrap shrink-0"
+              >
+                <Plus className="h-3.5 w-3.5" />
+                {section === 'library' || section === 'home' ? 'Follow Title' : 'Add Release'}
+              </button>
+            </div>
           </div>
         </header>
 
@@ -819,7 +853,15 @@ export default function App() {
           {section === 'home' && (
             <DiscoverHomeView
               feed={discoverFeed}
+              queueItems={queueItems}
+              libraryItems={libraryItems}
               loading={loadingDiscover}
+              selectedDay={selectedCalendarDay}
+              onSelectDay={setSelectedCalendarDay}
+              scopeMode={calendarScopeMode}
+              onScopeModeChange={setCalendarScopeMode}
+              hideDaytimeNoise={hideDaytimeNoise}
+              onToggleHideDaytimeNoise={() => setHideDaytimeNoise((prev) => !prev)}
               onRefresh={() => fetchDiscover(true)}
               onFollowItem={handleFollowDiscoverItem}
               onSearchIndexers={handleSearchIndexersForDiscoverItem}

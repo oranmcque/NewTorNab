@@ -112,6 +112,9 @@ export interface DiscoverItem {
   episodeCode?: string;
   releaseDate: string;
   airTime?: string;
+  airStamp?: string;
+  showType?: string;
+  isDaytimeNoise?: boolean;
   network?: string;
   posterUrl?: string | null;
   backdropUrl?: string | null;
@@ -126,6 +129,9 @@ export interface DiscoverItem {
   trailerType?: 'youtube' | 'video' | null;
   trailerYoutubeKey?: string | null;
   inLibrary?: boolean;
+  onVault?: boolean;
+  libraryStatus?: LibraryStatus | null;
+  queueStatus?: QueueStatus | null;
 }
 
 export interface DiscoverFeedResponse {
