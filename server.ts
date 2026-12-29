@@ -45,6 +45,11 @@ import {
   testIndexerConnection,
 } from './src/indexers.ts';
 import {
+  classifyReleaseCategory,
+  targetCategoryToMediaType,
+  type ClassifySearchType,
+} from './src/lib/classifyRelease.ts';
+import {
   validateDownloadLink,
   validateTorrentLink,
 } from './src/linkValidator.ts';
@@ -54,7 +59,6 @@ import {
   runProtocolAwareTransfer,
 } from './src/mover.ts';
 import {
-  mapMediaTypeToNzbGetCategory,
   NZBGetClient,
   NzbFetchValidationError,
   NzbGetRpcError,
@@ -180,8 +184,25 @@ async function createApp() {
       const title = typeof body.title === 'string' ? body.title.trim().slice(0, 240) : '';
       const rawUrl = typeof body.downloadUrl === 'string' ? body.downloadUrl.trim() : '';
       const protocol: DownloadProtocol = body.protocol === 'torrent' ? 'torrent' : 'usenet';
-      const mediaType: MediaType =
-        body.mediaType === 'tv' || body.mediaType === 'other' ? body.mediaType : 'movie';
+      const requestedMediaType: MediaType | undefined =
+        body.mediaType === 'tv' || body.mediaType === 'movie' || body.mediaType === 'other'
+          ? body.mediaType
+          : undefined;
+      const indexerCategory =
+        typeof body.category === 'string' && body.category.trim().length > 0
+          ? body.category.trim().slice(0, 120)
+          : undefined;
+      const searchType: ClassifySearchType | undefined =
+        body.searchType === 'tvsearch' || body.searchType === 'movie' || body.searchType === 'search'
+          ? body.searchType
+          : undefined;
+      const targetCategory = classifyReleaseCategory({
+        category: indexerCategory,
+        title,
+        searchType,
+        fallbackMediaType: requestedMediaType,
+      });
+      const mediaType: MediaType = targetCategoryToMediaType(targetCategory);
       const indexerName =
         typeof body.indexerName === 'string' && body.indexerName.trim().length > 0
           ? body.indexerName.trim().slice(0, 120)
@@ -251,7 +272,7 @@ async function createApp() {
 
       if (protocol === 'usenet') {
         const nzbget = new NZBGetClient(config.usenet.nzbget);
-        const category = mapMediaTypeToNzbGetCategory(mediaType, config.usenet.nzbget.category);
+        const category = targetCategory;
 
         try {
           const appended = await nzbget.appendNzb(title, dispatchUrl, {
@@ -435,11 +456,15 @@ async function createApp() {
 
     if (item.protocol === 'usenet') {
       const nzbget = new NZBGetClient(config.usenet.nzbget);
-      const category = mapMediaTypeToNzbGetCategory(item.media_type, config.usenet.nzbget.category);
+      const category = classifyReleaseCategory({
+        title: item.title,
+        fallbackMediaType: item.media_type,
+      });
+      const resolvedMediaType = targetCategoryToMediaType(category);
 
       try {
         const appended = await nzbget.appendNzb(item.title, retryDispatchUrl, {
-          mediaType: item.media_type,
+          mediaType: resolvedMediaType,
           category,
           dupeMode: 'FORCE',
           isRetry: true,

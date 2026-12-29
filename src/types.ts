@@ -1,6 +1,7 @@
 export type IndexerProtocol = 'newznab' | 'torznab';
 export type DownloadProtocol = 'usenet' | 'torrent';
 export type MediaType = 'movie' | 'tv' | 'other';
+export type ReleaseTargetCategory = 'movies' | 'series';
 
 export type QueueStatus =
   | 'queued'
@@ -209,6 +210,7 @@ export interface IndexerRelease {
   leechers?: number;
   category: string;
   mediaType: MediaType;
+  targetCategory?: ReleaseTargetCategory;
   isBlocked: boolean;
 }
 

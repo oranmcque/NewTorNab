@@ -1,11 +1,11 @@
 import { getBlockedGuidSet } from './db.ts';
+import { classifyReleaseWithReason } from './lib/classifyRelease.ts';
 import type {
   DownloadProtocol,
   EngineConfig,
   IndexerConfig,
   IndexerRelease,
   IndexerSearchResponse,
-  MediaType,
 } from './types.ts';
 import { validateEndpointUrl } from './urlGuard.ts';
 
@@ -88,20 +88,6 @@ export function attachIndexerAuthToDownloadUrl(
 
 function protocolToDownloadProtocol(protocol: IndexerConfig['protocol']): DownloadProtocol {
   return protocol === 'torznab' ? 'torrent' : 'usenet';
-}
-
-function inferMediaType(
-  searchType: IndexerSearchType,
-  category: string,
-  title: string
-): MediaType {
-  if (searchType === 'movie') return 'movie';
-  if (searchType === 'tvsearch') return 'tv';
-  const catLower = category.toLowerCase();
-  if (catLower.includes('tv') || catLower.startsWith('5')) return 'tv';
-  if (catLower.includes('movie') || catLower.startsWith('2')) return 'movie';
-  if (/\bS\d{1,2}E\d{1,2}\b/i.test(title)) return 'tv';
-  return 'movie';
 }
 
 function extractAttrMap(rawAttrs: unknown): Record<string, string> {
@@ -207,6 +193,12 @@ function parseXmlItems(
     const leechers =
       peers !== undefined && seeders !== undefined ? Math.max(0, peers - seeders) : undefined;
 
+    const classification = classifyReleaseWithReason({
+      category,
+      title,
+      searchType,
+    });
+
     items.push({
       guid,
       title,
@@ -221,7 +213,8 @@ function parseXmlItems(
       seeders: Number.isFinite(seeders) ? seeders : undefined,
       leechers: Number.isFinite(leechers) ? leechers : undefined,
       category,
-      mediaType: inferMediaType(searchType, category, title),
+      mediaType: classification.mediaType,
+      targetCategory: classification.targetCategory,
       isBlocked: blockedGuids.has(guid),
     });
   }
@@ -281,6 +274,12 @@ function parseJsonItems(
     const leechers =
       peers !== undefined && seeders !== undefined ? Math.max(0, peers - seeders) : undefined;
 
+    const classification = classifyReleaseWithReason({
+      category,
+      title,
+      searchType,
+    });
+
     results.push({
       guid,
       title,
@@ -295,7 +294,8 @@ function parseJsonItems(
       seeders: Number.isFinite(seeders) ? seeders : undefined,
       leechers: Number.isFinite(leechers) ? leechers : undefined,
       category,
-      mediaType: inferMediaType(searchType, category, title),
+      mediaType: classification.mediaType,
+      targetCategory: classification.targetCategory,
       isBlocked: blockedGuids.has(guid),
     });
   }

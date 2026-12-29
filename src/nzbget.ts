@@ -262,9 +262,13 @@ export class NZBGetClient {
   ): Promise<{ nzbId: number; category: string; filename: string; dupeMode: NzbGetDupeMode }> {
     const nzbFilename = normalizeNzbFilename(nzbName);
     const nzbContentBase64 = Buffer.from(rawNzbXml, 'utf-8').toString('base64');
-    const category = options.mediaType
-      ? mapMediaTypeToNzbGetCategory(options.mediaType, options.category || this.config.category)
-      : options.category?.trim() || this.config.category || 'movies';
+    const explicitCategory = options.category?.trim();
+    const category =
+      explicitCategory === 'movies' || explicitCategory === 'series'
+        ? explicitCategory
+        : options.mediaType
+          ? mapMediaTypeToNzbGetCategory(options.mediaType, explicitCategory || this.config.category)
+          : explicitCategory || this.config.category || 'movies';
     const priority = options.priority ?? 0;
     const addToTop = options.addToTop ?? false;
     const addPaused = options.addPaused ?? false;

@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Download, Search, ShieldAlert, ShieldCheck } from 'lucide-react';
+import { classifyReleaseCategory } from '../lib/classifyRelease.ts';
 import { formatBytes, formatShortDate } from '../lib/format.ts';
 import type {
   DownloadLinkValidationResult,
@@ -145,13 +146,22 @@ export function IndexerSearchView({
     if (!response) return [];
     const needle = resultFilter.trim().toLowerCase();
     if (!needle) return response.results;
-    return response.results.filter(
-      (r) =>
+    return response.results.filter((r) => {
+      const targetCat =
+        r.targetCategory ??
+        classifyReleaseCategory({
+          category: r.category,
+          title: r.title,
+          searchType,
+        });
+      return (
         r.title.toLowerCase().includes(needle) ||
         r.category.toLowerCase().includes(needle) ||
+        targetCat.includes(needle) ||
         r.indexerName.toLowerCase().includes(needle)
-    );
-  }, [response, resultFilter]);
+      );
+    });
+  }, [response, resultFilter, searchType]);
 
   const activeStatuses = useMemo(
     () => (response ? response.indexerStatus.filter((idx) => idx.status !== 'skipped') : []),
@@ -440,6 +450,13 @@ export function IndexerSearchView({
                     const isGrabbing = grabbingGuid === rel.guid;
                     const isValidating = validatingGuid === rel.guid;
                     const check = validations[rel.guid];
+                    const targetCategory =
+                      rel.targetCategory ??
+                      classifyReleaseCategory({
+                        category: rel.category,
+                        title: rel.title,
+                        searchType,
+                      });
 
                     return (
                       <tr key={rel.guid} className="transition-colors hover:bg-[#121822]">
@@ -449,6 +466,16 @@ export function IndexerSearchView({
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-slate-400">
                             <span>{rel.category}</span>
+                            <span
+                              title={`Auto-detected target category: ${targetCategory}`}
+                              className={`inline-flex items-center rounded border px-1.5 py-0.5 font-mono text-[10px] leading-none font-medium ${
+                                targetCategory === 'series'
+                                  ? 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300'
+                                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300'
+                              }`}
+                            >
+                              &rarr; {targetCategory}
+                            </span>
                             <span aria-hidden="true">·</span>
                             <span className="font-mono tabular-nums text-slate-500">
                               {formatShortDate(rel.pubDate)}
