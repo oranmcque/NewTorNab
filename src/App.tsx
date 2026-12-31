@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
   ArrowRightLeft,
   Ban,
+  Compass,
   Film,
   HardDrive,
   Home,
@@ -19,16 +20,26 @@ import { ApisView } from './components/ApisView.tsx';
 import { BlocklistView } from './components/BlocklistView.tsx';
 import { ConfigView } from './components/ConfigView.tsx';
 import { DiscoverHomeView } from './components/DiscoverHomeView.tsx';
+import { ExploreCatalogView } from './components/ExploreCatalogView.tsx';
 import { createVaultEnricher, HudMicroCalendar } from './components/HudMicroCalendar.tsx';
 import {
   IndexerSearchView,
   type IndexerSearchState,
 } from './components/IndexerSearchView.tsx';
 import { LibraryView } from './components/LibraryView.tsx';
+import {
+  catalogItemToPeekTarget,
+  discoverItemToPeekTarget,
+  libraryItemToPeekTarget,
+  MediaDetailDrawer,
+  type MediaPeekTarget,
+} from './components/MediaDetailDrawer.tsx';
 import { MoverSeedingView } from './components/MoverSeedingView.tsx';
 import { QueueView } from './components/QueueView.tsx';
+import { TrailerModal } from './components/TrailerModal.tsx';
 import type {
   BlocklistItem,
+  CatalogItem,
   DiscoverFeedResponse,
   DiscoverItem,
   DownloadProtocol,
@@ -45,7 +56,16 @@ import type {
   QueueStatus,
 } from './types.ts';
 
-type NavSection = 'home' | 'library' | 'queue' | 'search' | 'mover' | 'blocklist' | 'apis' | 'config';
+type NavSection =
+  | 'home'
+  | 'explore'
+  | 'library'
+  | 'queue'
+  | 'search'
+  | 'mover'
+  | 'blocklist'
+  | 'apis'
+  | 'config';
 
 const NAV_ITEMS: Array<{
   id: NavSection;
@@ -53,6 +73,7 @@ const NAV_ITEMS: Array<{
   icon: React.ComponentType<{ className?: string }>;
 }> = [
   { id: 'home', label: 'Home & Calendar', icon: Home },
+  { id: 'explore', label: 'Explore', icon: Compass },
   { id: 'library', label: 'Library', icon: Film },
   { id: 'queue', label: 'Queue', icon: Layers },
   { id: 'search', label: 'Indexers', icon: Search },
@@ -67,6 +88,8 @@ export default function App() {
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const [addModalOpen, setAddModalOpen] = useState(false);
   const [addLibraryOpen, setAddLibraryOpen] = useState(false);
+  const [peekTarget, setPeekTarget] = useState<MediaPeekTarget | null>(null);
+  const [globalTrailerItem, setGlobalTrailerItem] = useState<DiscoverItem | null>(null);
 
   const [discoverFeed, setDiscoverFeed] = useState<DiscoverFeedResponse | null>(null);
   const [loadingDiscover, setLoadingDiscover] = useState(true);
@@ -165,11 +188,7 @@ export default function App() {
   const fetchLibrary = useCallback(async () => {
     setLoadingLibrary(true);
     try {
-      const params = new URLSearchParams();
-      if (libraryMediaFilter !== 'all') params.set('media_type', libraryMediaFilter);
-      if (libraryMonitoredFilter !== 'all') params.set('monitored', libraryMonitoredFilter);
-      if (librarySearch.trim()) params.set('search', librarySearch.trim());
-      const res = await fetch(`/api/library?${params.toString()}`);
+      const res = await fetch('/api/library');
       if (res.ok) {
         const data = (await res.json()) as { items: LibraryItem[] };
         setLibraryItems(data.items);
@@ -177,7 +196,21 @@ export default function App() {
     } finally {
       setLoadingLibrary(false);
     }
-  }, [libraryMediaFilter, libraryMonitoredFilter, librarySearch]);
+  }, []);
+
+  const filteredLibraryItems = useMemo(() => {
+    const q = librarySearch.trim().toLowerCase();
+    return libraryItems.filter((item) => {
+      if (libraryMediaFilter !== 'all' && item.media_type !== libraryMediaFilter) return false;
+      if (libraryMonitoredFilter === 'true' && !item.monitored) return false;
+      if (libraryMonitoredFilter === 'false' && item.monitored) return false;
+      if (q) {
+        const haystack = `${item.title} ${item.notes ?? ''} ${item.quality_profile}`.toLowerCase();
+        if (!haystack.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [libraryItems, libraryMediaFilter, libraryMonitoredFilter, librarySearch]);
 
   const fetchDiscover = useCallback(async (forceRefresh = false) => {
     setLoadingDiscover(true);
@@ -209,10 +242,6 @@ export default function App() {
   useEffect(() => {
     void fetchQueue();
   }, [fetchQueue]);
-
-  useEffect(() => {
-    void fetchLibrary();
-  }, [fetchLibrary]);
 
   const handleEnqueueManual = async (payload: {
     title: string;
@@ -537,13 +566,50 @@ export default function App() {
     await fetchLibrary();
   };
 
-  const handleDeleteLibraryItem = async (id: number) => {
+  const handleDeleteLibraryItem = async (id: number, title?: string) => {
     const res = await fetch(`/api/library/${id}`, { method: 'DELETE' });
     if (!res.ok) {
       showToast('Unable to unfollow title.', 'error');
       return;
     }
-    showToast('Removed title from followed library.');
+    showToast(title ? `Removed "${title}" from Followed Library.` : 'Removed title from followed library.');
+    await Promise.all([fetchOverview(), fetchLibrary()]);
+  };
+
+  const handleUnfollowLibraryItem = async (item: LibraryItem) => {
+    await handleDeleteLibraryItem(item.id, item.title);
+  };
+
+  const handleFollowCatalogItem = async (
+    item: CatalogItem | MediaPeekTarget,
+    meta?: { seasonsCount?: number; episodesCount?: number }
+  ) => {
+    const parsedYear =
+      item.year ??
+      (item.releaseDate ? Number(item.releaseDate.slice(0, 4)) : NaN);
+    const res = await fetch('/api/library', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        title: item.title,
+        media_type: item.mediaType,
+        year: Number.isFinite(parsedYear) && parsedYear > 1890 ? parsedYear : new Date().getFullYear(),
+        quality_profile: '2160p Remux / WEB-DL',
+        protocol_preference: 'any',
+        monitored: true,
+        seasons_count: item.mediaType === 'tv' ? Math.max(1, meta?.seasonsCount ?? 1) : 1,
+        episodes_total: item.mediaType === 'tv' ? Math.max(1, meta?.episodesCount ?? 10) : 1,
+        poster_url: item.posterUrl ?? undefined,
+        imdb_id: item.imdbId ?? undefined,
+        notes: [item.network, item.genres?.slice(0, 2).join(' / ')].filter(Boolean).join(' · ') || undefined,
+      }),
+    });
+    const data = (await res.json().catch(() => ({}))) as { error?: string };
+    if (!res.ok) {
+      showToast(data.error || 'Failed to follow title.', 'error');
+      return;
+    }
+    showToast(`Now following "${item.title}" in Library.`);
     await Promise.all([fetchOverview(), fetchLibrary()]);
   };
 
@@ -571,7 +637,19 @@ export default function App() {
       return;
     }
     showToast(`Now following "${item.title}" in Library.`);
-    await Promise.all([fetchOverview(), fetchLibrary(), fetchDiscover(false)]);
+    await Promise.all([fetchOverview(), fetchLibrary()]);
+  };
+
+  const handleSearchIndexersQuery = (query: string, mediaType: 'movie' | 'tv') => {
+    setSection('search');
+    void runIndexerSearch({
+      query,
+      searchType: mediaType === 'tv' ? 'tvsearch' : 'movie',
+      protocol: 'all',
+      season: '',
+      ep: '',
+      notice: null,
+    });
   };
 
   const handleSearchIndexersForDiscoverItem = (item: DiscoverItem) => {
@@ -579,15 +657,7 @@ export default function App() {
       item.mediaType === 'tv' && item.episodeCode
         ? `${item.title} ${item.episodeCode}`
         : item.title;
-    setSection('search');
-    void runIndexerSearch({
-      query: queryText,
-      searchType: item.mediaType === 'tv' ? 'tvsearch' : 'movie',
-      protocol: 'all',
-      season: '',
-      ep: '',
-      notice: null,
-    });
+    handleSearchIndexersQuery(queryText, item.mediaType);
   };
 
   const handleSearchIndexersForItem = (item: LibraryItem) => {
@@ -691,7 +761,7 @@ export default function App() {
           className="flex-1 space-y-1.5 px-2.5 py-4 lg:flex lg:flex-col lg:items-center lg:px-0"
           aria-label="Primary rail"
         >
-          {NAV_ITEMS.slice(0, 5).map((item) => {
+          {NAV_ITEMS.slice(0, 6).map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return (
@@ -717,7 +787,7 @@ export default function App() {
 
           <div className="my-3 w-full border-t border-[#1a202b] lg:w-7" />
 
-          {NAV_ITEMS.slice(5).map((item) => {
+          {NAV_ITEMS.slice(6).map((item) => {
             const Icon = item.icon;
             const active = section === item.id;
             return (
@@ -815,14 +885,16 @@ export default function App() {
               <button
                 type="button"
                 onClick={() =>
-                  section === 'library' || section === 'home'
+                  section === 'library' || section === 'home' || section === 'explore'
                     ? setAddLibraryOpen(true)
                     : setAddModalOpen(true)
                 }
                 className="inline-flex items-center gap-1.5 rounded border border-cyan-500/60 bg-cyan-500/10 px-3.5 py-1.5 font-mono text-xs font-medium text-cyan-300 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20 whitespace-nowrap shrink-0"
               >
                 <Plus className="h-3.5 w-3.5" />
-                {section === 'library' || section === 'home' ? 'Follow Title' : 'Add Release'}
+                {section === 'library' || section === 'home' || section === 'explore'
+                  ? 'Follow Title'
+                  : 'Add Release'}
               </button>
             </div>
           </div>
@@ -867,14 +939,26 @@ export default function App() {
               onToggleHideDaytimeNoise={() => setHideDaytimeNoise((prev) => !prev)}
               onRefresh={() => fetchDiscover(true)}
               onFollowItem={handleFollowDiscoverItem}
+              onUnfollowItem={handleUnfollowLibraryItem}
+              onInspectItem={(item) => setPeekTarget(discoverItemToPeekTarget(item))}
               onSearchIndexers={handleSearchIndexersForDiscoverItem}
+              onOpenApis={() => setSection('apis')}
+            />
+          )}
+
+          {section === 'explore' && (
+            <ExploreCatalogView
+              libraryItems={libraryItems}
+              onFollowItem={(item) => handleFollowCatalogItem(item)}
+              onUnfollowItem={handleUnfollowLibraryItem}
+              onInspectItem={(item) => setPeekTarget(catalogItemToPeekTarget(item))}
               onOpenApis={() => setSection('apis')}
             />
           )}
 
           {section === 'library' && (
             <LibraryView
-              items={libraryItems}
+              items={filteredLibraryItems}
               overview={overview}
               loading={loadingLibrary}
               mediaFilter={libraryMediaFilter}
@@ -886,8 +970,9 @@ export default function App() {
               onOpenAddLibrary={() => setAddLibraryOpen(true)}
               onToggleMonitored={handleToggleMonitored}
               onUpdateProtocolPref={handleUpdateProtocolPref}
-              onDelete={handleDeleteLibraryItem}
+              onDelete={(id) => handleDeleteLibraryItem(id)}
               onSearchIndexersForItem={handleSearchIndexersForItem}
+              onInspectItem={(item) => setPeekTarget(libraryItemToPeekTarget(item))}
             />
           )}
 
@@ -962,8 +1047,35 @@ export default function App() {
 
       <AddLibraryModal
         open={addLibraryOpen}
+        libraryItems={libraryItems}
         onClose={() => setAddLibraryOpen(false)}
+        onFollowCatalogItem={(item) => handleFollowCatalogItem(item)}
+        onUnfollowLibraryItem={handleUnfollowLibraryItem}
+        onInspectCatalogItem={(item) => setPeekTarget(catalogItemToPeekTarget(item))}
         onSubmit={handleAddLibraryItem}
+      />
+
+      <MediaDetailDrawer
+        target={peekTarget}
+        libraryItems={libraryItems}
+        onClose={() => setPeekTarget(null)}
+        onFollow={handleFollowCatalogItem}
+        onUnfollow={handleUnfollowLibraryItem}
+        onToggleMonitored={handleToggleMonitored}
+        onWatchTrailer={(item) => setGlobalTrailerItem(item)}
+        onSearchIndexers={handleSearchIndexersQuery}
+      />
+
+      <TrailerModal
+        item={globalTrailerItem}
+        onClose={() => setGlobalTrailerItem(null)}
+        onFollow={handleFollowDiscoverItem}
+        onSearchIndexers={handleSearchIndexersForDiscoverItem}
+        onOpenApis={() => {
+          setGlobalTrailerItem(null);
+          setPeekTarget(null);
+          setSection('apis');
+        }}
       />
     </div>
   );

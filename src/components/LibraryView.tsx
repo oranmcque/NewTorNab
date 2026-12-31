@@ -32,6 +32,7 @@ interface LibraryViewProps {
   onUpdateProtocolPref: (item: LibraryItem, pref: ProtocolPreference) => Promise<void>;
   onDelete: (id: number) => Promise<void>;
   onSearchIndexersForItem: (item: LibraryItem) => void;
+  onInspectItem?: (item: LibraryItem) => void;
 }
 
 function getLibraryStatusMeta(status: LibraryStatus): { label: string; className: string } {
@@ -116,6 +117,7 @@ export function LibraryView({
   onUpdateProtocolPref,
   onDelete,
   onSearchIndexersForItem,
+  onInspectItem,
 }: LibraryViewProps) {
   const [viewMode, setViewMode] = useState<'grid' | 'table'>('grid');
   const [busyId, setBusyId] = useState<number | null>(null);
@@ -325,16 +327,26 @@ export function LibraryView({
                 key={item.id}
                 className="group flex overflow-hidden rounded-lg border border-[#1e2530] bg-[#0d1117] transition-colors hover:border-[#2c3748]"
               >
-                <div className="w-32 shrink-0 border-r border-[#1a202b] sm:w-36">
+                <button
+                  type="button"
+                  onClick={() => onInspectItem?.(item)}
+                  className="w-32 shrink-0 border-r border-[#1a202b] text-left focus-visible:outline-none sm:w-36"
+                >
                   <PosterFrame item={item} />
-                </div>
+                </button>
 
                 <div className="flex min-w-0 flex-1 flex-col justify-between p-4">
                   <div>
                     <div className="flex items-start justify-between gap-2">
-                      <h3 className="truncate text-sm font-semibold text-slate-100">
-                        {item.title}
-                      </h3>
+                      <button
+                        type="button"
+                        onClick={() => onInspectItem?.(item)}
+                        className="min-w-0 text-left focus-visible:outline-none"
+                      >
+                        <h3 className="truncate text-sm font-semibold text-slate-100 hover:text-cyan-200">
+                          {item.title}
+                        </h3>
+                      </button>
                       <ToggleSwitch
                         checked={item.monitored}
                         disabled={isBusy}

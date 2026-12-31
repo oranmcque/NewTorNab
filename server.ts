@@ -4,6 +4,11 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import {
+  browseCatalog,
+  getCatalogDetails,
+  searchCatalog,
+} from './src/catalog.ts';
+import {
   getConfigPath,
   getDefaultConfig,
   loadConfig,
@@ -880,6 +885,64 @@ async function createApp() {
       return res.status(500).json({
         ok: false,
         message: err instanceof Error && err.message.trim() ? err.message.trim() : 'Trailer lookup failed.',
+      });
+    }
+  });
+
+  // ── Live Catalog Explore, Search & Show Details (TVmaze / TMDB / Apple TV) ──
+  app.get('/api/catalog/search', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const query = typeof req.query.q === 'string' ? req.query.q.trim().slice(0, 140) : '';
+      const rawType = typeof req.query.type === 'string' ? req.query.type.trim().toLowerCase() : 'all';
+      const type: 'all' | 'tv' | 'movie' =
+        rawType === 'tv' || rawType === 'movie' ? rawType : 'all';
+      const result = await searchCatalog(config, { query, type });
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error && err.message.trim() ? err.message.trim() : 'Catalog search failed.',
+      });
+    }
+  });
+
+  app.get('/api/catalog/browse', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const rawCat = typeof req.query.category === 'string' ? req.query.category.trim().toLowerCase() : 'trending';
+      const category: 'trending' | 'popular' | 'top_rated' =
+        rawCat === 'popular' || rawCat === 'top_rated' ? rawCat : 'trending';
+      const rawType = typeof req.query.type === 'string' ? req.query.type.trim().toLowerCase() : 'tv';
+      const type: 'all' | 'tv' | 'movie' =
+        rawType === 'movie' || rawType === 'all' ? rawType : 'tv';
+      const result = await browseCatalog(config, { category, type });
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error && err.message.trim() ? err.message.trim() : 'Catalog browse failed.',
+      });
+    }
+  });
+
+  app.get('/api/catalog/details', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const title = typeof req.query.title === 'string' ? req.query.title.trim().slice(0, 180) : '';
+      const mediaType: 'movie' | 'tv' = req.query.mediaType === 'movie' ? 'movie' : 'tv';
+      const tvmazeId =
+        typeof req.query.tvmazeId === 'string' ? parsePositiveId(req.query.tvmazeId) ?? undefined : undefined;
+      const tmdbId =
+        typeof req.query.tmdbId === 'string' ? parsePositiveId(req.query.tmdbId) ?? undefined : undefined;
+
+      if (!title && !tvmazeId && !tmdbId) {
+        return res.status(400).json({ error: 'Title, tvmazeId, or tmdbId is required.' });
+      }
+
+      const result = await getCatalogDetails(config, { title, mediaType, tvmazeId, tmdbId });
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({
+        error: err instanceof Error && err.message.trim() ? err.message.trim() : 'Unable to load show details.',
       });
     }
   });

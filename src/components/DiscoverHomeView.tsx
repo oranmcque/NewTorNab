@@ -16,6 +16,7 @@ import {
   Search,
   SlidersHorizontal,
   Star,
+  Trash2,
   Tv,
   Wifi,
 } from 'lucide-react';
@@ -41,6 +42,8 @@ interface DiscoverHomeViewProps {
   onToggleHideDaytimeNoise: () => void;
   onRefresh: () => Promise<void>;
   onFollowItem: (item: DiscoverItem) => Promise<void>;
+  onUnfollowItem: (libraryItem: LibraryItem) => Promise<void>;
+  onInspectItem: (item: DiscoverItem) => void;
   onSearchIndexers: (item: DiscoverItem) => void;
   onOpenApis: () => void;
 }
@@ -158,14 +161,16 @@ function SpotlightHeroBanner({
   candidates,
   todayDate,
   busyFollowId,
-  onFollow,
+  onToggleFollow,
+  onInspect,
   onSearch,
   onTrailer,
 }: {
   candidates: EnrichedDiscoverItem[];
   todayDate: string;
   busyFollowId: string | null;
-  onFollow: (item: DiscoverItem) => void;
+  onToggleFollow: (item: EnrichedDiscoverItem) => void;
+  onInspect: (item: DiscoverItem) => void;
   onSearch: (item: DiscoverItem) => void;
   onTrailer: (item: DiscoverItem) => void;
 }) {
@@ -263,9 +268,15 @@ function SpotlightHeroBanner({
               )}
             </div>
 
-            <h2 className="mt-3 font-display text-2xl font-bold tracking-tight text-slate-50 text-balance sm:text-3xl">
-              {item.title}
-            </h2>
+            <button
+              type="button"
+              onClick={() => onInspect(item)}
+              className="mt-3 block text-left focus-visible:outline-none"
+            >
+              <h2 className="font-display text-2xl font-bold tracking-tight text-slate-50 text-balance transition-colors hover:text-cyan-200 sm:text-3xl">
+                {item.title}
+              </h2>
+            </button>
 
             <div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-300">
               {item.subtitle && <span className="font-medium text-cyan-300">{item.subtitle}</span>}
@@ -327,20 +338,29 @@ function SpotlightHeroBanner({
 
               <button
                 type="button"
-                disabled={item.resolvedInLibrary || busyFollowId === item.id}
-                onClick={() => onFollow(item)}
-                className={`inline-flex items-center gap-1.5 rounded border px-3 py-2 font-mono text-xs transition-colors whitespace-nowrap shrink-0 ${
+                disabled={busyFollowId === item.id}
+                onClick={() => onToggleFollow(item)}
+                title={
+                  item.resolvedInLibrary
+                    ? 'Click to remove from Followed Library'
+                    : 'Add to Followed Library'
+                }
+                className={`group/hero-follow inline-flex items-center gap-1.5 rounded border px-3 py-2 font-mono text-xs transition-colors whitespace-nowrap shrink-0 disabled:opacity-50 ${
                   item.resolvedOnVault
-                    ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-300'
+                    ? 'border-emerald-500/50 bg-emerald-500/12 text-emerald-300 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-rose-200'
                     : item.resolvedInLibrary
-                      ? 'border-[#2c3748] bg-[#0d1117]/90 text-slate-200'
+                      ? 'border-emerald-500/45 bg-emerald-500/10 text-emerald-300 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-rose-200'
                       : 'border-[#222b38] bg-[#090d14]/85 text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300'
                 }`}
               >
                 {item.resolvedInLibrary ? (
                   <>
-                    <Check className="h-3.5 w-3.5" />
-                    {item.resolvedOnVault ? 'On Vault' : 'Followed'}
+                    <Check className="h-3.5 w-3.5 group-hover/hero-follow:hidden" />
+                    <Trash2 className="hidden h-3.5 w-3.5 group-hover/hero-follow:inline" />
+                    <span className="group-hover/hero-follow:hidden">
+                      {item.resolvedOnVault ? 'On Vault' : 'Following'}
+                    </span>
+                    <span className="hidden group-hover/hero-follow:inline">Unfollow</span>
                   </>
                 ) : (
                   <>
@@ -386,13 +406,15 @@ function SpotlightHeroBanner({
 function MediaPosterCard({
   item,
   busyFollow,
-  onFollow,
+  onToggleFollow,
+  onInspect,
   onSearch,
   onTrailer,
 }: {
   item: EnrichedDiscoverItem;
   busyFollow: boolean;
-  onFollow: (item: DiscoverItem) => void;
+  onToggleFollow: (item: EnrichedDiscoverItem) => void;
+  onInspect: (item: DiscoverItem) => void;
   onSearch: (item: DiscoverItem) => void;
   onTrailer: (item: DiscoverItem) => void;
 }) {
@@ -401,6 +423,12 @@ function MediaPosterCard({
   return (
     <article className="group flex w-[184px] shrink-0 flex-col overflow-hidden rounded-lg border border-[#1e2530] bg-[#0d1117] transition-colors hover:border-cyan-500/45 sm:w-[196px]">
       <div className="relative aspect-[2/3] w-full overflow-hidden bg-[#090c11]">
+        <button
+          type="button"
+          onClick={() => onInspect(item)}
+          aria-label={`View details for ${item.title}`}
+          className="block h-full w-full text-left focus-visible:outline-none"
+        >
         {item.posterUrl && !imgFailed ? (
           <img
             src={item.posterUrl}
@@ -430,6 +458,7 @@ function MediaPosterCard({
             </div>
           </div>
         )}
+        </button>
 
         <div className="pointer-events-none absolute inset-x-0 bottom-0 h-24 bg-gradient-to-t from-[#07090d] via-[#07090d]/60 to-transparent" />
 
@@ -468,8 +497,12 @@ function MediaPosterCard({
       </div>
 
       <div className="flex flex-1 flex-col justify-between p-3">
-        <div>
-          <h3 className="truncate text-xs font-semibold text-slate-100" title={item.title}>
+        <button
+          type="button"
+          onClick={() => onInspect(item)}
+          className="text-left focus-visible:outline-none"
+        >
+          <h3 className="truncate text-xs font-semibold text-slate-100 group-hover:text-cyan-200" title={item.title}>
             {item.title}
           </h3>
           <div className="mt-0.5 truncate text-[11px] text-slate-400">
@@ -479,37 +512,48 @@ function MediaPosterCard({
             <span className="truncate">{item.network || item.source.toUpperCase()}</span>
             <span className="shrink-0 font-mono tabular-nums">{item.releaseDate.slice(5)}</span>
           </div>
-        </div>
+        </button>
 
         <div className="mt-2.5 flex items-center gap-1.5 border-t border-[#1a202b] pt-2.5">
           <button
             type="button"
-            onClick={() => onSearch(item)}
-            className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-cyan-500/40 bg-cyan-500/10 px-2 py-1 font-mono text-[11px] font-medium text-cyan-300 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20"
+            disabled={busyFollow}
+            onClick={() => onToggleFollow(item)}
+            title={
+              item.resolvedInLibrary
+                ? 'Remove from Followed Library'
+                : 'Add to Followed Library'
+            }
+            className={`group/card-follow inline-flex flex-1 items-center justify-center gap-1 rounded border px-2 py-1 font-mono text-[11px] font-medium transition-colors whitespace-nowrap disabled:opacity-50 ${
+              item.resolvedOnVault
+                ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-300 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-rose-200'
+                : item.resolvedInLibrary
+                  ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-rose-200'
+                  : 'border-cyan-500/40 bg-cyan-500/10 text-cyan-300 hover:border-cyan-400 hover:bg-cyan-500/20'
+            }`}
           >
-            <Search className="h-3 w-3" />
-            Search
+            {item.resolvedInLibrary ? (
+              <>
+                <Check className="h-3 w-3 group-hover/card-follow:hidden" />
+                <Trash2 className="hidden h-3 w-3 group-hover/card-follow:inline" />
+                <span className="group-hover/card-follow:hidden">Following</span>
+                <span className="hidden group-hover/card-follow:inline">Remove</span>
+              </>
+            ) : (
+              <>
+                <Plus className="h-3 w-3" />
+                <span>Follow</span>
+              </>
+            )}
           </button>
           <button
             type="button"
-            disabled={item.resolvedInLibrary || busyFollow}
-            onClick={() => onFollow(item)}
-            title={
-              item.resolvedOnVault
-                ? 'Already on Vault'
-                : item.resolvedInLibrary
-                  ? 'Followed in Library'
-                  : 'Add to Followed Library'
-            }
-            className={`inline-flex items-center justify-center rounded border px-2 py-1 font-mono text-[11px] transition-colors ${
-              item.resolvedOnVault
-                ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-300'
-                : item.resolvedInLibrary
-                  ? 'border-[#2c3748] bg-[#101622] text-slate-200'
-                  : 'border-[#222a36] bg-[#090c11] text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300'
-            }`}
+            onClick={() => onSearch(item)}
+            title="Search Indexers"
+            aria-label={`Search indexers for ${item.title}`}
+            className="inline-flex items-center justify-center rounded border border-[#222a36] bg-[#090c11] px-2 py-1 font-mono text-[11px] text-slate-400 transition-colors hover:border-cyan-500/50 hover:text-cyan-300"
           >
-            {item.resolvedInLibrary ? <Check className="h-3 w-3" /> : <Plus className="h-3 w-3" />}
+            <Search className="h-3 w-3" />
           </button>
         </div>
       </div>
@@ -526,7 +570,8 @@ function HorizontalSliderSection({
   emptyAction,
   headerSlot,
   busyFollowId,
-  onFollow,
+  onToggleFollow,
+  onInspect,
   onSearch,
   onTrailer,
 }: {
@@ -538,7 +583,8 @@ function HorizontalSliderSection({
   emptyAction?: React.ReactNode;
   headerSlot?: React.ReactNode;
   busyFollowId: string | null;
-  onFollow: (item: DiscoverItem) => void;
+  onToggleFollow: (item: EnrichedDiscoverItem) => void;
+  onInspect: (item: DiscoverItem) => void;
   onSearch: (item: DiscoverItem) => void;
   onTrailer: (item: DiscoverItem) => void;
 }) {
@@ -607,7 +653,8 @@ function HorizontalSliderSection({
                 key={item.id}
                 item={item}
                 busyFollow={busyFollowId === item.id}
-                onFollow={onFollow}
+                onToggleFollow={onToggleFollow}
+                onInspect={onInspect}
                 onSearch={onSearch}
                 onTrailer={onTrailer}
               />
@@ -632,6 +679,8 @@ export function DiscoverHomeView({
   onToggleHideDaytimeNoise,
   onRefresh,
   onFollowItem,
+  onUnfollowItem,
+  onInspectItem,
   onSearchIndexers,
   onOpenApis,
 }: DiscoverHomeViewProps) {
@@ -813,6 +862,19 @@ export function DiscoverHomeView({
     setBusyFollowId(item.id);
     try {
       await onFollowItem(item);
+    } finally {
+      setBusyFollowId(null);
+    }
+  };
+
+  const handleToggleFollow = async (item: EnrichedDiscoverItem) => {
+    setBusyFollowId(item.id);
+    try {
+      if (item.resolvedLibraryItem) {
+        await onUnfollowItem(item.resolvedLibraryItem);
+      } else {
+        await onFollowItem(item);
+      }
     } finally {
       setBusyFollowId(null);
     }
@@ -1028,7 +1090,8 @@ export function DiscoverHomeView({
             candidates={spotlightCandidates}
             todayDate={todayDate}
             busyFollowId={busyFollowId}
-            onFollow={(item) => void handleFollow(item)}
+            onToggleFollow={(item) => void handleToggleFollow(item)}
+            onInspect={onInspectItem}
             onSearch={onSearchIndexers}
             onTrailer={setActiveTrailerItem}
           />
@@ -1071,7 +1134,8 @@ export function DiscoverHomeView({
               </div>
             }
             busyFollowId={busyFollowId}
-            onFollow={(item) => void handleFollow(item)}
+            onToggleFollow={(item) => void handleToggleFollow(item)}
+            onInspect={onInspectItem}
             onSearch={onSearchIndexers}
             onTrailer={setActiveTrailerItem}
             metaRight={
@@ -1104,7 +1168,8 @@ export function DiscoverHomeView({
               ) : null
             }
             busyFollowId={busyFollowId}
-            onFollow={(item) => void handleFollow(item)}
+            onToggleFollow={(item) => void handleToggleFollow(item)}
+            onInspect={onInspectItem}
             onSearch={onSearchIndexers}
             onTrailer={setActiveTrailerItem}
           />
@@ -1137,7 +1202,8 @@ export function DiscoverHomeView({
               ) : null
             }
             busyFollowId={busyFollowId}
-            onFollow={(item) => void handleFollow(item)}
+            onToggleFollow={(item) => void handleToggleFollow(item)}
+            onInspect={onInspectItem}
             onSearch={onSearchIndexers}
             onTrailer={setActiveTrailerItem}
           />
@@ -1153,7 +1219,8 @@ export function DiscoverHomeView({
                 : 'No upcoming series returned yet.'
             }
             busyFollowId={busyFollowId}
-            onFollow={(item) => void handleFollow(item)}
+            onToggleFollow={(item) => void handleToggleFollow(item)}
+            onInspect={onInspectItem}
             onSearch={onSearchIndexers}
             onTrailer={setActiveTrailerItem}
           />
@@ -1248,14 +1315,18 @@ export function DiscoverHomeView({
                           key={item.id}
                           className="flex items-center justify-between gap-3 rounded-md border border-[#1e2530] bg-[#090c11] p-3 transition-colors hover:border-[#2d384a]"
                         >
-                          <div className="min-w-0">
+                          <button
+                            type="button"
+                            onClick={() => onInspectItem(item)}
+                            className="min-w-0 flex-1 text-left focus-visible:outline-none"
+                          >
                             <div className="flex items-center gap-1.5">
                               {item.mediaType === 'tv' ? (
                                 <Tv className="h-3.5 w-3.5 shrink-0 text-cyan-400" />
                               ) : (
                                 <Film className="h-3.5 w-3.5 shrink-0 text-amber-400" />
                               )}
-                              <span className="truncate text-xs font-semibold text-slate-100">
+                              <span className="truncate text-xs font-semibold text-slate-100 hover:text-cyan-200">
                                 {item.title}
                               </span>
                             </div>
@@ -1284,7 +1355,7 @@ export function DiscoverHomeView({
                                 </>
                               )}
                             </div>
-                          </div>
+                          </button>
 
                           <div className="flex shrink-0 items-center gap-1">
                             <button
@@ -1305,25 +1376,26 @@ export function DiscoverHomeView({
                             </button>
                             <button
                               type="button"
-                              disabled={item.resolvedInLibrary || busyFollowId === item.id}
-                              onClick={() => void handleFollow(item)}
+                              disabled={busyFollowId === item.id}
+                              onClick={() => void handleToggleFollow(item)}
                               title={
-                                item.resolvedOnVault
-                                  ? 'On Vault'
-                                  : item.resolvedInLibrary
-                                    ? 'Following'
-                                    : 'Follow title'
+                                item.resolvedInLibrary
+                                  ? 'Remove from Followed Library'
+                                  : 'Follow title'
                               }
-                              className={`rounded border p-1.5 ${
+                              className={`group/cal-follow rounded border p-1.5 transition-colors disabled:opacity-50 ${
                                 item.resolvedOnVault
-                                  ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-300'
+                                  ? 'border-emerald-500/45 bg-emerald-500/12 text-emerald-300 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-rose-200'
                                   : item.resolvedInLibrary
-                                    ? 'border-[#2c3748] bg-[#101622] text-slate-200'
+                                    ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-300 hover:border-rose-500/60 hover:bg-rose-500/15 hover:text-rose-200'
                                     : 'border-[#222a36] bg-[#0d1117] text-slate-300 hover:border-cyan-500/50 hover:text-cyan-300'
                               }`}
                             >
                               {item.resolvedInLibrary ? (
-                                <Check className="h-3 w-3" />
+                                <>
+                                  <Check className="h-3 w-3 group-hover/cal-follow:hidden" />
+                                  <Trash2 className="hidden h-3 w-3 group-hover/cal-follow:inline" />
+                                </>
                               ) : (
                                 <Plus className="h-3 w-3" />
                               )}

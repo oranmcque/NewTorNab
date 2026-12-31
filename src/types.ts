@@ -308,3 +308,62 @@ export interface DownloadLinkValidationResult {
   trackerCount?: number;
   checkedAt: string;
 }
+
+export interface CatalogItem {
+  id: string;
+  title: string;
+  mediaType: 'movie' | 'tv';
+  year?: number;
+  releaseDate?: string;
+  network?: string;
+  status?: string;
+  rating?: number | null;
+  popularity?: number;
+  genres?: string[];
+  overview?: string;
+  posterUrl?: string | null;
+  backdropUrl?: string | null;
+  imdbId?: string | null;
+  tvmazeId?: number | null;
+  tmdbId?: number | null;
+  runtime?: number | null;
+  source: 'tvmaze' | 'tmdb' | 'itunes';
+}
+
+export interface CatalogBrowseResponse {
+  items: CatalogItem[];
+  availableGenres: string[];
+  availableNetworks: string[];
+  sources: string[];
+  tmdbConfigured: boolean;
+}
+
+export interface CatalogEpisode {
+  id: string;
+  season: number;
+  number: number;
+  code: string;
+  name: string;
+  airdate?: string;
+  airtime?: string;
+  runtime?: number | null;
+  summary?: string;
+}
+
+export interface CatalogSeason {
+  number: number;
+  episodeCount: number;
+  premiereDate?: string;
+  endDate?: string;
+}
+
+export interface CatalogDetailResponse {
+  item: CatalogItem;
+  schedule?: string;
+  tagline?: string;
+  seasonsCount?: number;
+  episodesCount?: number;
+  seasons: CatalogSeason[];
+  episodes: CatalogEpisode[];
+}
+

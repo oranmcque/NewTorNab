@@ -11,6 +11,7 @@ export interface ResolvedVaultBadge {
 
 export interface EnrichedDiscoverItem extends DiscoverItem {
   resolvedInLibrary: boolean;
+  resolvedLibraryItem: LibraryItem | null;
   resolvedOnVault: boolean;
   resolvedQueueStatus: QueueStatus | null;
   resolvedIsNoise: boolean;
@@ -192,7 +193,7 @@ export function createVaultEnricher(
         }
       }
 
-      const resolvedInLibrary = Boolean(libMatch || item.inLibrary);
+      const resolvedInLibrary = Boolean(libMatch);
       const resolvedOnVault = Boolean(
         item.onVault ||
           completedOnVault ||
@@ -213,6 +214,7 @@ export function createVaultEnricher(
       return {
         ...item,
         resolvedInLibrary,
+        resolvedLibraryItem: libMatch ?? null,
         resolvedOnVault,
         resolvedQueueStatus: liveQueueStatus,
         resolvedIsNoise,
