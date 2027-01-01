@@ -3,9 +3,21 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { promisify } from 'node:util';
 import { loadConfig } from './config.ts';
-import { getQueueItem, listQueue, logActivity, updateQueueItem } from './db.ts';
+import {
+  getQueueItem,
+  listQueue,
+  logActivity,
+  syncLibraryOnQueueCompletion,
+  updateQueueItem,
+} from './db.ts';
 import { QBittorrentClient } from './qbittorrent.ts';
-import type { EngineConfig, MediaType, QueueItem, SeedStatus } from './types.ts';
+import type {
+  DownloadProtocol,
+  EngineConfig,
+  MediaType,
+  QueueItem,
+  SeedStatus,
+} from './types.ts';
 
 const execFileAsync = promisify(execFile);
 
@@ -41,19 +53,60 @@ function sanitizeLeafName(name: string): string {
   return name.replace(/[^a-zA-Z0-9._-]+/g, '.').replace(/^\.+|\.+$/g, '').slice(0, 140) || 'release';
 }
 
+export function getApprovedLocalRoots(
+  config: EngineConfig,
+  protocol: DownloadProtocol
+): string[] {
+  const roots: string[] = [
+    path.resolve(process.cwd(), config.rclone.localStagingDir || './data/staging'),
+  ];
+
+  if (protocol === 'usenet' && config.usenet.nzbget.videoSortDir?.trim()) {
+    roots.push(path.resolve(process.cwd(), config.usenet.nzbget.videoSortDir.trim()));
+  }
+
+  if (protocol === 'torrent' && config.torrent.qbittorrent.downloadDir?.trim()) {
+    roots.push(path.resolve(process.cwd(), config.torrent.qbittorrent.downloadDir.trim()));
+  }
+
+  return Array.from(new Set(roots));
+}
+
+export function resolveApprovedLocalPath(
+  config: EngineConfig,
+  candidatePath: string,
+  protocol: DownloadProtocol
+): string | null {
+  const trimmed = candidatePath.trim();
+  if (!trimmed || trimmed.includes('\0')) return null;
+  // Reject explicit parent-directory traversal segments before resolution
+  if (/(?:^|[\\/])\.\.(?:$|[\\/])/.test(trimmed)) return null;
+
+  const resolved = path.resolve(process.cwd(), trimmed);
+  const approvedRoots = getApprovedLocalRoots(config, protocol);
+  const isConfined = approvedRoots.some(
+    (root) => resolved === root || resolved.startsWith(root + path.sep)
+  );
+
+  return isConfined ? resolved : null;
+}
+
 function resolveConfinedLocalPath(config: EngineConfig, item: QueueItem): string {
   const stagingRoot = path.resolve(process.cwd(), config.rclone.localStagingDir || './data/staging');
   const protocolDir = item.protocol === 'torrent' ? 'torrents' : 'usenet';
 
-  const requested = item.local_path
-    ? path.resolve(process.cwd(), item.local_path)
-    : path.resolve(stagingRoot, protocolDir, sanitizeLeafName(item.title));
-
-  if (requested !== stagingRoot && !requested.startsWith(stagingRoot + path.sep)) {
-    throw new Error('Local staging path escapes configured staging root directory.');
+  if (!item.local_path || item.local_path.trim().length === 0) {
+    return path.resolve(stagingRoot, protocolDir, sanitizeLeafName(item.title));
   }
 
-  return requested;
+  const confined = resolveApprovedLocalPath(config, item.local_path, item.protocol);
+  if (!confined) {
+    throw new Error(
+      'Local path escapes approved staging / VideoSort / download root directories.'
+    );
+  }
+
+  return confined;
 }
 
 export function buildRcloneArgs(
@@ -186,6 +239,8 @@ export async function runProtocolAwareTransfer(queueId: number): Promise<Transfe
       error_message: null,
     })!;
 
+    syncLibraryOnQueueCompletion(updated);
+
     logActivity({
       queue_id: queueId,
       level: 'info',
@@ -212,6 +267,8 @@ export async function runProtocolAwareTransfer(queueId: number): Promise<Transfe
     rclone_command: commandPreview,
     error_message: null,
   })!;
+
+  syncLibraryOnQueueCompletion(updated);
 
   logActivity({
     queue_id: queueId,

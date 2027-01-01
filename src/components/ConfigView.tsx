@@ -1,27 +1,66 @@
 import React, { useEffect, useState } from 'react';
-import { Plus, Save, Trash2, Wifi } from 'lucide-react';
+import {
+  Check,
+  Copy,
+  Download,
+  KeyRound,
+  Play,
+  Plus,
+  Save,
+  Trash2,
+  Webhook,
+  Wifi,
+} from 'lucide-react';
 import type { EngineConfig, IndexerConfig, IndexerProtocol } from '../types.ts';
 import { ToggleSwitch } from './ToggleSwitch.tsx';
+
+interface WebhookTestResponse {
+  ok: boolean;
+  message: string;
+  rclonePreview?: string;
+}
 
 interface ConfigViewProps {
   config: EngineConfig | null;
   exampleConfig: EngineConfig | null;
+  webhookEnvConfigured?: boolean;
   onSave: (next: EngineConfig) => Promise<void>;
   onTestClient: (
     target: 'nzbget' | 'qbittorrent' | 'indexer',
     indexerId?: string,
     draft?: unknown
   ) => Promise<{ ok: boolean; message: string }>;
+  onTestWebhook: (client: 'nzbget' | 'qbittorrent') => Promise<WebhookTestResponse>;
 }
 
-export function ConfigView({ config, exampleConfig, onSave, onTestClient }: ConfigViewProps) {
+function generateWebhookSecretHex(): string {
+  const bytes = new Uint8Array(24);
+  if (typeof window !== 'undefined' && window.crypto?.getRandomValues) {
+    window.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) {
+      bytes[i] = Math.floor(Math.random() * 256);
+    }
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export function ConfigView({
+  config,
+  exampleConfig,
+  webhookEnvConfigured = false,
+  onSave,
+  onTestClient,
+  onTestWebhook,
+}: ConfigViewProps) {
   const [draft, setDraft] = useState<EngineConfig | null>(config);
   const [activeTab, setActiveTab] = useState<'form' | 'json'>('form');
   const [saving, setSaving] = useState(false);
   const [testMessages, setTestMessages] = useState<
-    Record<string, { ok: boolean; message: string }>
+    Record<string, { ok: boolean; message: string; rclonePreview?: string }>
   >({});
   const [testingKey, setTestingKey] = useState<string | null>(null);
+  const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
   useEffect(() => {
     if (config) {
@@ -61,6 +100,37 @@ export function ConfigView({ config, exampleConfig, onSave, onTestClient }: Conf
       setTestingKey(null);
     }
   };
+
+  const runWebhookTest = async (client: 'nzbget' | 'qbittorrent') => {
+    const key = `webhook-${client}`;
+    setTestingKey(key);
+    try {
+      const result = await onTestWebhook(client);
+      setTestMessages((prev) => ({ ...prev, [key]: result }));
+    } finally {
+      setTestingKey(null);
+    }
+  };
+
+  const copyText = async (key: string, text: string) => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopiedKey(key);
+      setTimeout(() => {
+        setCopiedKey((current) => (current === key ? null : current));
+      }, 1800);
+    } catch {
+      // Clipboard unavailable in restricted context
+    }
+  };
+
+  const baseUrlClean = (draft.webhooks?.publicBaseUrl || 'http://127.0.0.1:5000')
+    .trim()
+    .replace(/\/+$/, '');
+  const nzbgetWebhookUrl = `${baseUrlClean}/api/webhooks/nzbget`;
+  const qbitWebhookUrl = `${baseUrlClean}/api/webhooks/qbittorrent`;
+  const videoSortScriptName = draft.usenet.nzbget.videoSortScript?.trim() || 'VideoSort';
+  const qbitOnFinishedCmd = `curl -fsS -X POST "${qbitWebhookUrl}" -H "X-Webhook-Secret: YOUR_WEBHOOK_SECRET" --data-urlencode "hash=%I" --data-urlencode "name=%N" --data-urlencode "category=%L" --data-urlencode "contentPath=%F" --data-urlencode "rootPath=%R" --data-urlencode "savePath=%D" --data-urlencode "sizeBytes=%Z"`;
 
   const updateIndexer = (index: number, patch: Partial<IndexerConfig>) => {
     setDraft((prev) => {
@@ -292,6 +362,78 @@ export function ConfigView({ config, exampleConfig, onSave, onTestClient }: Conf
                     {testingKey === 'nzbget' ? 'Testing...' : 'Test NZBGet'}
                   </button>
                 </div>
+
+                {/* VideoSort Post-Processing */}
+                <div className="mt-1 space-y-3 border-t border-[#1a202b] pt-3 sm:col-span-2">
+                  <div className="flex items-center justify-between gap-3">
+                    <div>
+                      <p className="text-xs font-medium text-slate-200">
+                        VideoSort Post-Processing
+                      </p>
+                      <p className="text-[11px] text-slate-400">
+                        Enables VideoSort via NZBGet PPParameters on every grabbed NZB and accepts{' '}
+                        <code className="text-cyan-300">NZBPP_FINALDIR</code> on completion.
+                      </p>
+                    </div>
+                    <ToggleSwitch
+                      checked={draft.usenet.nzbget.videoSortEnabled !== false}
+                      ariaLabel="Toggle NZBGet VideoSort"
+                      onChange={(checked) =>
+                        setDraft({
+                          ...draft,
+                          usenet: {
+                            ...draft.usenet,
+                            nzbget: { ...draft.usenet.nzbget, videoSortEnabled: checked },
+                          },
+                        })
+                      }
+                    />
+                  </div>
+
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                        VideoSort Script Name
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.usenet.nzbget.videoSortScript ?? 'VideoSort'}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            usenet: {
+                              ...draft.usenet,
+                              nzbget: { ...draft.usenet.nzbget, videoSortScript: e.target.value },
+                            },
+                          })
+                        }
+                        placeholder="VideoSort"
+                        className="w-full rounded border border-[#222a36] bg-[#090c11] px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                      />
+                    </div>
+
+                    <div>
+                      <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                        VideoSort Sorted Output Dir (Optional)
+                      </label>
+                      <input
+                        type="text"
+                        value={draft.usenet.nzbget.videoSortDir ?? ''}
+                        onChange={(e) =>
+                          setDraft({
+                            ...draft,
+                            usenet: {
+                              ...draft.usenet,
+                              nzbget: { ...draft.usenet.nzbget, videoSortDir: e.target.value },
+                            },
+                          })
+                        }
+                        placeholder="./data/staging/sorted or /mnt/ssd/sorted"
+                        className="w-full rounded border border-[#222a36] bg-[#090c11] px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
               </div>
 
               {testMessages.nzbget && (
@@ -517,6 +659,30 @@ export function ConfigView({ config, exampleConfig, onSave, onTestClient }: Conf
                     {testingKey === 'qbittorrent' ? 'Testing...' : 'Test qBittorrent'}
                   </button>
                 </div>
+
+                <div className="border-t border-[#1a202b] pt-3 sm:col-span-2">
+                  <label className="mb-1 block text-[11px] font-medium text-slate-400">
+                    qBittorrent Download Dir (Optional — Approved Webhook Path Root)
+                  </label>
+                  <input
+                    type="text"
+                    value={draft.torrent.qbittorrent.downloadDir ?? ''}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        torrent: {
+                          ...draft.torrent,
+                          qbittorrent: {
+                            ...draft.torrent.qbittorrent,
+                            downloadDir: e.target.value,
+                          },
+                        },
+                      })
+                    }
+                    placeholder="./data/staging/torrents or /mnt/ssd/torrents"
+                    className="w-full rounded border border-[#222a36] bg-[#090c11] px-2.5 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                  />
+                </div>
               </div>
 
               {testMessages.qbittorrent && (
@@ -530,6 +696,316 @@ export function ConfigView({ config, exampleConfig, onSave, onTestClient }: Conf
               )}
             </section>
           </div>
+
+          {/* Inbound Webhooks (NZBGet + VideoSort & qBittorrent) */}
+          <section className="rounded-lg border border-[#1e2530] bg-[#0d1117] p-6">
+            <div className="flex flex-wrap items-start justify-between gap-4 border-b border-[#1a202b] pb-4">
+              <div className="flex items-start gap-2.5">
+                <span className="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded border border-cyan-500/40 bg-cyan-500/10 text-cyan-300">
+                  <Webhook className="h-3.5 w-3.5" />
+                </span>
+                <div>
+                  <h2 className="text-sm font-semibold text-slate-100">
+                    Inbound Completion Webhooks (NZBGet + VideoSort &amp; qBittorrent)
+                  </h2>
+                  <p className="mt-0.5 text-xs text-slate-400">
+                    Receive push callbacks when downloads finish so Vault Engine automatically runs{' '}
+                    <code className="text-slate-200">rclone move</code> for VideoSort Usenet jobs
+                    and <code className="text-cyan-300">rclone copy</code> for seeding torrents.
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-5">
+                <div className="flex items-center gap-2 text-xs text-slate-300">
+                  <ToggleSwitch
+                    checked={draft.webhooks?.enabled !== false}
+                    ariaLabel="Toggle inbound webhooks"
+                    onChange={(checked) =>
+                      setDraft({
+                        ...draft,
+                        webhooks: { ...draft.webhooks, enabled: checked },
+                      })
+                    }
+                  />
+                  <span>Enabled</span>
+                </div>
+
+                <div className="flex items-center gap-2 text-xs text-slate-300">
+                  <ToggleSwitch
+                    checked={draft.webhooks?.autoTransferOnComplete !== false}
+                    ariaLabel="Toggle automatic rclone transfer on webhook completion"
+                    onChange={(checked) =>
+                      setDraft({
+                        ...draft,
+                        webhooks: { ...draft.webhooks, autoTransferOnComplete: checked },
+                      })
+                    }
+                  />
+                  <span>Auto-run rclone on Complete</span>
+                </div>
+              </div>
+            </div>
+
+            {/* Base URL & Shared Secret */}
+            <div className="mt-4 grid gap-4 md:grid-cols-2">
+              <div>
+                <label className="mb-1 block text-xs font-medium text-slate-300">
+                  Vault Engine Base URL (Used in Generated Scripts)
+                </label>
+                <input
+                  type="text"
+                  value={draft.webhooks?.publicBaseUrl ?? 'http://127.0.0.1:5000'}
+                  onChange={(e) =>
+                    setDraft({
+                      ...draft,
+                      webhooks: { ...draft.webhooks, publicBaseUrl: e.target.value },
+                    })
+                  }
+                  placeholder="http://127.0.0.1:5000"
+                  className="w-full rounded border border-[#222a36] bg-[#090c11] px-3 py-1.5 font-mono text-xs text-slate-100 focus:border-cyan-400 focus:outline-none"
+                />
+              </div>
+
+              <div>
+                <div className="mb-1 flex items-center justify-between gap-2">
+                  <label className="text-xs font-medium text-slate-300">
+                    Shared Webhook Secret (<code className="text-[11px] text-slate-400">X-Webhook-Secret</code>)
+                  </label>
+                  {webhookEnvConfigured && (
+                    <span className="font-mono text-[11px] text-emerald-400">
+                      VAULT_WEBHOOK_SECRET env active
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    type="password"
+                    value={draft.webhooks?.secret ?? ''}
+                    onChange={(e) =>
+                      setDraft({
+                        ...draft,
+                        webhooks: { ...draft.webhooks, secret: e.target.value },
+                      })
+                    }
+                    placeholder="Set or generate a secret, then Save config.json"
+                    className="w-full rounded border border-[#222a36] bg-[#090c11] px-3 py-1.5 font-mono text-xs text-slate-100 placeholder:text-slate-600 focus:border-cyan-400 focus:outline-none"
+                  />
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setDraft({
+                        ...draft,
+                        webhooks: {
+                          ...draft.webhooks,
+                          secret: generateWebhookSecretHex(),
+                        },
+                      })
+                    }
+                    className="inline-flex shrink-0 items-center gap-1.5 rounded border border-[#222a36] bg-[#090c11] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:text-cyan-300 whitespace-nowrap"
+                  >
+                    <KeyRound className="h-3.5 w-3.5" />
+                    Generate
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Client Setup Cards */}
+            <div className="mt-5 grid gap-5 lg:grid-cols-2">
+              {/* NZBGet + VideoSort Setup */}
+              <div className="flex flex-col justify-between rounded-md border border-[#1a202b] bg-[#090c11] p-4">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-100">
+                      NZBGet Post-Processing (After VideoSort)
+                    </h3>
+                    <span className="font-mono text-[11px] text-emerald-400">rclone move</span>
+                  </div>
+
+                  <div>
+                    <p className="mb-1 text-[11px] text-slate-400">Webhook Endpoint</p>
+                    <div className="flex items-center gap-1.5 rounded border border-[#1e2530] bg-[#07090d] px-2.5 py-1.5">
+                      <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-cyan-300">
+                        POST {nzbgetWebhookUrl}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => copyText('nzbget-url', nzbgetWebhookUrl)}
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-[#141a24] hover:text-slate-100"
+                        title="Copy NZBGet webhook URL"
+                      >
+                        {copiedKey === 'nzbget-url' ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded border border-[#1a202b] bg-[#0c1017] p-3 text-[11px] leading-relaxed text-slate-300">
+                    <p className="font-medium text-slate-200">NZBGet Extension Order</p>
+                    <p className="mt-1 text-slate-400">
+                      Drop <code className="text-slate-200">VaultEngineWebhook.py</code> into
+                      NZBGet&apos;s <code className="text-slate-200">ScriptDir</code>, enter your
+                      secret in its NZBGet options, and set <code className="text-slate-200">Extensions</code>{' '}
+                      so VideoSort runs first:
+                    </p>
+                    <pre className="mt-2 overflow-x-auto rounded border border-[#1e2530] bg-[#07090d] px-2.5 py-1.5 font-mono text-[11px] text-cyan-300">
+                      {`${videoSortScriptName}, VaultEngineWebhook.py`}
+                    </pre>
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="/api/webhooks/scripts/nzbget"
+                      download="VaultEngineWebhook.py"
+                      className="inline-flex items-center gap-1.5 rounded border border-cyan-500/50 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download VaultEngineWebhook.py
+                    </a>
+                    <button
+                      type="button"
+                      disabled={testingKey === 'webhook-nzbget'}
+                      onClick={() => runWebhookTest('nzbget')}
+                      className="inline-flex items-center gap-1.5 rounded border border-[#222a36] bg-[#0d1117] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:text-cyan-300 disabled:opacity-50"
+                    >
+                      <Play className="h-3 w-3" />
+                      {testingKey === 'webhook-nzbget' ? 'Testing...' : 'Test NZBGet + VideoSort'}
+                    </button>
+                  </div>
+
+                  {testMessages['webhook-nzbget'] && (
+                    <div
+                      className={`rounded border px-2.5 py-2 text-[11px] ${
+                        testMessages['webhook-nzbget'].ok
+                          ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300'
+                          : 'border-amber-500/30 bg-amber-500/5 text-amber-300'
+                      }`}
+                    >
+                      <p>{testMessages['webhook-nzbget'].message}</p>
+                      {testMessages['webhook-nzbget'].rclonePreview && (
+                        <code className="mt-1 block truncate font-mono text-[10px] text-slate-300">
+                          {testMessages['webhook-nzbget'].rclonePreview}
+                        </code>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+
+              {/* qBittorrent Setup */}
+              <div className="flex flex-col justify-between rounded-md border border-[#1a202b] bg-[#090c11] p-4">
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <h3 className="text-xs font-semibold text-slate-100">
+                      qBittorrent (On Torrent Finished)
+                    </h3>
+                    <span className="font-mono text-[11px] text-cyan-300">
+                      rclone copy (seed safe)
+                    </span>
+                  </div>
+
+                  <div>
+                    <p className="mb-1 text-[11px] text-slate-400">Webhook Endpoint</p>
+                    <div className="flex items-center gap-1.5 rounded border border-[#1e2530] bg-[#07090d] px-2.5 py-1.5">
+                      <code className="min-w-0 flex-1 truncate font-mono text-[11px] text-cyan-300">
+                        POST {qbitWebhookUrl}
+                      </code>
+                      <button
+                        type="button"
+                        onClick={() => copyText('qbit-url', qbitWebhookUrl)}
+                        className="shrink-0 rounded p-1 text-slate-400 hover:bg-[#141a24] hover:text-slate-100"
+                        title="Copy qBittorrent webhook URL"
+                      >
+                        {copiedKey === 'qbit-url' ? (
+                          <Check className="h-3.5 w-3.5 text-emerald-400" />
+                        ) : (
+                          <Copy className="h-3.5 w-3.5" />
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  <div className="rounded border border-[#1a202b] bg-[#0c1017] p-3 text-[11px] leading-relaxed text-slate-300">
+                    <div className="flex items-center justify-between gap-2">
+                      <p className="font-medium text-slate-200">
+                        Run External Program Command
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => copyText('qbit-cmd', qbitOnFinishedCmd)}
+                        className="inline-flex items-center gap-1 text-[11px] text-cyan-300 hover:text-cyan-200"
+                      >
+                        {copiedKey === 'qbit-cmd' ? (
+                          <>
+                            <Check className="h-3 w-3 text-emerald-400" />
+                            Copied
+                          </>
+                        ) : (
+                          <>
+                            <Copy className="h-3 w-3" />
+                            Copy command
+                          </>
+                        )}
+                      </button>
+                    </div>
+                    <p className="mt-1 text-slate-400">
+                      Paste in qBittorrent → Settings → Downloads →{' '}
+                      <span className="text-slate-200">Run on torrent finished</span> (replace{' '}
+                      <code className="text-slate-200">YOUR_WEBHOOK_SECRET</code>):
+                    </p>
+                    <pre className="mt-2 max-h-20 overflow-x-auto rounded border border-[#1e2530] bg-[#07090d] px-2.5 py-1.5 font-mono text-[10px] text-slate-300">
+                      {qbitOnFinishedCmd}
+                    </pre>
+                  </div>
+                </div>
+
+                <div className="mt-4 space-y-2.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <a
+                      href="/api/webhooks/scripts/qbittorrent"
+                      download="vault-qbit-complete.sh"
+                      className="inline-flex items-center gap-1.5 rounded border border-cyan-500/50 bg-cyan-500/10 px-3 py-1.5 text-xs font-medium text-cyan-200 transition-colors hover:border-cyan-400 hover:bg-cyan-500/20"
+                    >
+                      <Download className="h-3.5 w-3.5" />
+                      Download vault-qbit-complete.sh
+                    </a>
+                    <button
+                      type="button"
+                      disabled={testingKey === 'webhook-qbittorrent'}
+                      onClick={() => runWebhookTest('qbittorrent')}
+                      className="inline-flex items-center gap-1.5 rounded border border-[#222a36] bg-[#0d1117] px-3 py-1.5 text-xs font-medium text-slate-200 transition-colors hover:border-cyan-500/60 hover:text-cyan-300 disabled:opacity-50"
+                    >
+                      <Play className="h-3 w-3" />
+                      {testingKey === 'webhook-qbittorrent' ? 'Testing...' : 'Test qBittorrent'}
+                    </button>
+                  </div>
+
+                  {testMessages['webhook-qbittorrent'] && (
+                    <div
+                      className={`rounded border px-2.5 py-2 text-[11px] ${
+                        testMessages['webhook-qbittorrent'].ok
+                          ? 'border-emerald-500/30 bg-emerald-500/5 text-emerald-300'
+                          : 'border-amber-500/30 bg-amber-500/5 text-amber-300'
+                      }`}
+                    >
+                      <p>{testMessages['webhook-qbittorrent'].message}</p>
+                      {testMessages['webhook-qbittorrent'].rclonePreview && (
+                        <code className="mt-1 block truncate font-mono text-[10px] text-slate-300">
+                          {testMessages['webhook-qbittorrent'].rclonePreview}
+                        </code>
+                      )}
+                    </div>
+                  )}
+                </div>
+              </div>
+            </div>
+          </section>
 
           {/* Multi-Protocol Indexer Array */}
           <section className="rounded-lg border border-[#1e2530] bg-[#0d1117]">

@@ -117,6 +117,7 @@ export default function App() {
   const [blocklist, setBlocklist] = useState<BlocklistItem[]>([]);
   const [config, setConfig] = useState<EngineConfig | null>(null);
   const [exampleConfig, setExampleConfig] = useState<EngineConfig | null>(null);
+  const [webhookEnvConfigured, setWebhookEnvConfigured] = useState(false);
 
   const [libraryMediaFilter, setLibraryMediaFilter] = useState<'all' | LibraryMediaType>('all');
   const [libraryMonitoredFilter, setLibraryMonitoredFilter] = useState<'all' | 'true' | 'false'>('all');
@@ -179,9 +180,11 @@ export default function App() {
       const data = (await res.json()) as {
         config: EngineConfig;
         exampleConfig: EngineConfig;
+        webhookEnvConfigured?: boolean;
       };
       setConfig(data.config);
       setExampleConfig(data.exampleConfig);
+      setWebhookEnvConfigured(Boolean(data.webhookEnvConfigured));
     }
   }, []);
 
@@ -495,6 +498,17 @@ export default function App() {
       body: JSON.stringify({ target, indexerId, draft }),
     });
     return (await res.json()) as { ok: boolean; message: string };
+  };
+
+  const handleTestWebhook = async (
+    client: 'nzbget' | 'qbittorrent'
+  ): Promise<{ ok: boolean; message: string; rclonePreview?: string }> => {
+    const res = await fetch('/api/webhooks/test', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ client }),
+    });
+    return (await res.json()) as { ok: boolean; message: string; rclonePreview?: string };
   };
 
   const handleTestExternalApi = async (
@@ -1030,8 +1044,10 @@ export default function App() {
             <ConfigView
               config={config}
               exampleConfig={exampleConfig}
+              webhookEnvConfigured={webhookEnvConfigured}
               onSave={handleSaveConfig}
               onTestClient={handleTestClient}
+              onTestWebhook={handleTestWebhook}
             />
           )}
         </main>

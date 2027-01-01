@@ -958,3 +958,111 @@ export function getLibraryStats() {
     monitored: Number(row.monitored ?? 0),
   };
 }
+
+function normalizeMatchText(value: string): string {
+  return value
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, ' ')
+    .trim();
+}
+
+export function findQueueItemByClientId(
+  protocol: DownloadProtocol,
+  clientId: string
+): QueueItem | undefined {
+  const trimmed = clientId.trim();
+  if (!trimmed) return undefined;
+  const db = getDb();
+
+  if (protocol === 'torrent') {
+    return db
+      .prepare(
+        `SELECT * FROM queue WHERE protocol = 'torrent' AND LOWER(COALESCE(client_id, '')) = LOWER(?) ORDER BY datetime(updated_at) DESC, id DESC LIMIT 1`
+      )
+      .get(trimmed) as QueueItem | undefined;
+  }
+
+  return db
+    .prepare(
+      `SELECT * FROM queue WHERE protocol = 'usenet' AND client_id = ? ORDER BY datetime(updated_at) DESC, id DESC LIMIT 1`
+    )
+    .get(trimmed) as QueueItem | undefined;
+}
+
+export function findQueueItemByTitle(
+  protocol: DownloadProtocol,
+  title: string
+): QueueItem | undefined {
+  const trimmed = title.trim();
+  if (!trimmed) return undefined;
+  const db = getDb();
+
+  const exact = db
+    .prepare(
+      `SELECT * FROM queue WHERE protocol = ? AND LOWER(title) = LOWER(?) AND status != 'blocked' ORDER BY datetime(updated_at) DESC, id DESC LIMIT 1`
+    )
+    .get(protocol, trimmed) as QueueItem | undefined;
+  if (exact) return exact;
+
+  const targetNorm = normalizeMatchText(trimmed);
+  if (targetNorm.length < 4) return undefined;
+
+  const recent = db
+    .prepare(
+      `SELECT * FROM queue WHERE protocol = ? AND status != 'blocked' ORDER BY datetime(updated_at) DESC, id DESC LIMIT 60`
+    )
+    .all(protocol) as QueueItem[];
+
+  return recent.find((item) => {
+    const itemNorm = normalizeMatchText(item.title);
+    return itemNorm === targetNorm || (itemNorm.length >= 8 && (itemNorm.includes(targetNorm) || targetNorm.includes(itemNorm)));
+  });
+}
+
+export function syncLibraryOnQueueCompletion(queueItem: QueueItem): LibraryItem | undefined {
+  if (queueItem.media_type !== 'movie' && queueItem.media_type !== 'tv') {
+    return undefined;
+  }
+  const normalizedQueue = normalizeMatchText(queueItem.title);
+  if (!normalizedQueue) return undefined;
+
+  const db = getDb();
+  const candidates = db
+    .prepare(`SELECT * FROM library WHERE media_type = ? ORDER BY LENGTH(title) DESC`)
+    .all(queueItem.media_type) as RawLibraryRow[];
+
+  const match = candidates.find((row) => {
+    const needle = normalizeMatchText(row.title);
+    return needle.length >= 2 && normalizedQueue.includes(needle);
+  });
+
+  if (!match) return undefined;
+
+  const hydrated = hydrateLibraryRow(match);
+  if (hydrated.media_type === 'movie') {
+    return updateLibraryItem(hydrated.id, {
+      status: queueItem.status === 'seeding' ? 'seeding' : 'available',
+      episodes_have: 1,
+      episodes_total: 1,
+      vault_path: queueItem.vault_path ?? hydrated.vault_path,
+    });
+  }
+
+  const nextHave =
+    hydrated.episodes_total > 0
+      ? Math.min(hydrated.episodes_total, hydrated.episodes_have + 1)
+      : hydrated.episodes_have + 1;
+  const nextStatus: LibraryStatus =
+    hydrated.episodes_total > 0 && nextHave >= hydrated.episodes_total
+      ? 'available'
+      : hydrated.status === 'wanted' || hydrated.status === 'downloading'
+        ? 'continuing'
+        : hydrated.status;
+
+  return updateLibraryItem(hydrated.id, {
+    status: nextStatus,
+    episodes_have: nextHave,
+    vault_path: queueItem.vault_path ?? hydrated.vault_path,
+  });
+}
+

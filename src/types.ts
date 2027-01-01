@@ -35,6 +35,9 @@ export interface NZBGetConfig {
   username: string;
   password: string;
   category: string;
+  videoSortEnabled?: boolean;
+  videoSortScript?: string;
+  videoSortDir?: string;
 }
 
 export interface QBittorrentConfig {
@@ -43,9 +46,17 @@ export interface QBittorrentConfig {
   username: string;
   password: string;
   category: string;
+  downloadDir?: string;
   minSeedRatio: number;
   minSeedTimeHours: number;
   seedGateMode?: SeedGateMode;
+}
+
+export interface WebhooksConfig {
+  enabled: boolean;
+  secret: string;
+  autoTransferOnComplete: boolean;
+  publicBaseUrl: string;
 }
 
 export interface RcloneConfig {
@@ -103,6 +114,7 @@ export interface EngineConfig {
   indexers: IndexerConfig[];
   rclone: RcloneConfig;
   apis: ExternalApisConfig;
+  webhooks: WebhooksConfig;
 }
 
 export interface DiscoverItem {

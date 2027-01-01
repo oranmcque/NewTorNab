@@ -20,6 +20,11 @@ export interface NZBGetGroup {
 
 export type NzbGetDupeMode = 'SCORE' | 'ALL' | 'FORCE';
 
+export interface NzbGetPPParameter {
+  Name: string;
+  Value: string;
+}
+
 export interface AppendNzbOptions {
   mediaType?: MediaType;
   category?: string;
@@ -30,6 +35,7 @@ export interface AppendNzbOptions {
   dupeScore?: number;
   dupeMode?: NzbGetDupeMode;
   isRetry?: boolean;
+  ppParameters?: NzbGetPPParameter[];
 }
 
 export class NzbFetchValidationError extends Error {
@@ -252,14 +258,20 @@ export class NZBGetClient {
   /**
    * Base64-encodes validated raw NZB XML and pushes it to NZBGet's JSON-RPC `append`
    * method using the exact Sonarr/Radarr/Prowlarr parameter order:
-   * [nzbFilename, nzbContentBase64, category, priority, addToTop, addPaused, dupeKey, dupeScore, dupeMode, []]
+   * [nzbFilename, nzbContentBase64, category, priority, addToTop, addPaused, dupeKey, dupeScore, dupeMode, ppParameters]
    */
   async appendNzbXml(
     nzbName: string,
     rawNzbXml: string,
     options: AppendNzbOptions = {},
     meta?: NzbValidationResult
-  ): Promise<{ nzbId: number; category: string; filename: string; dupeMode: NzbGetDupeMode }> {
+  ): Promise<{
+    nzbId: number;
+    category: string;
+    filename: string;
+    dupeMode: NzbGetDupeMode;
+    videoSortScript: string | null;
+  }> {
     const nzbFilename = normalizeNzbFilename(nzbName);
     const nzbContentBase64 = Buffer.from(rawNzbXml, 'utf-8').toString('base64');
     const explicitCategory = options.category?.trim();
@@ -276,6 +288,17 @@ export class NZBGetClient {
     const dupeScore = options.dupeScore ?? 0;
     const dupeMode: NzbGetDupeMode = options.isRetry ? 'FORCE' : (options.dupeMode ?? 'SCORE');
 
+    const videoSortEnabled = this.config.videoSortEnabled !== false;
+    const videoSortScript = videoSortEnabled
+      ? (this.config.videoSortScript?.trim() || 'VideoSort')
+      : null;
+    const ppParameters: NzbGetPPParameter[] =
+      options.ppParameters !== undefined
+        ? options.ppParameters
+        : videoSortScript
+          ? [{ Name: `${videoSortScript}:`, Value: 'yes' }]
+          : [];
+
     try {
       const nzbId = await this.rpc<number>('append', [
         nzbFilename,
@@ -287,14 +310,14 @@ export class NZBGetClient {
         dupeKey,
         dupeScore,
         dupeMode,
-        [],
+        ppParameters,
       ]);
 
       if (!nzbId || nzbId <= 0) {
         throw new Error('NZBGet rejected the NZB append request (returned NZBID <= 0).');
       }
 
-      return { nzbId, category, filename: nzbFilename, dupeMode };
+      return { nzbId, category, filename: nzbFilename, dupeMode, videoSortScript };
     } catch (err) {
       const msg = err instanceof Error ? err.message : 'Unable to reach NZBGet RPC';
       throw new NzbGetRpcError(msg, meta);
@@ -316,6 +339,7 @@ export class NZBGetClient {
     category: string;
     filename: string;
     dupeMode: NzbGetDupeMode;
+    videoSortScript: string | null;
     meta: NzbValidationResult;
   }> {
     const options: AppendNzbOptions =

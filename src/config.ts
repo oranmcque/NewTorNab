@@ -5,6 +5,7 @@ import type {
   ExternalApisConfig,
   IndexerConfig,
   SeedGateMode,
+  WebhooksConfig,
 } from './types.ts';
 
 export const SECRET_MASK = '••••••••';
@@ -32,6 +33,9 @@ export function getDefaultConfig(): EngineConfig {
         username: 'nzbget',
         password: '',
         category: 'vault',
+        videoSortEnabled: true,
+        videoSortScript: 'VideoSort',
+        videoSortDir: '',
       },
     },
     torrent: {
@@ -42,6 +46,7 @@ export function getDefaultConfig(): EngineConfig {
         username: 'admin',
         password: '',
         category: 'vault',
+        downloadDir: '',
         minSeedRatio: 1.5,
         minSeedTimeHours: 72,
         seedGateMode: 'all',
@@ -67,6 +72,16 @@ export function getDefaultConfig(): EngineConfig {
       bwLimit: '',
     },
     apis: getDefaultExternalApis(),
+    webhooks: getDefaultWebhooks(),
+  };
+}
+
+export function getDefaultWebhooks(): WebhooksConfig {
+  return {
+    enabled: true,
+    secret: '',
+    autoTransferOnComplete: true,
+    publicBaseUrl: 'http://127.0.0.1:5000',
   };
 }
 
@@ -132,6 +147,34 @@ function sanitizeStagingDir(rawDir: unknown): string {
   return './data/staging';
 }
 
+function sanitizeOptionalLocalRootDir(rawDir: unknown): string {
+  if (typeof rawDir !== 'string') return '';
+  const trimmed = rawDir.trim();
+  if (!trimmed || trimmed.includes('\0') || trimmed.includes('..')) return '';
+  if (trimmed.length > 260) return '';
+  return trimmed;
+}
+
+function sanitizeScriptName(rawName: unknown, fallback: string): string {
+  if (typeof rawName !== 'string') return fallback;
+  const trimmed = rawName.trim();
+  if (!trimmed || !/^[a-zA-Z0-9._-]{1,80}$/.test(trimmed)) return fallback;
+  return trimmed;
+}
+
+function sanitizeBaseUrl(rawUrl: unknown): string {
+  if (typeof rawUrl !== 'string' || !rawUrl.trim()) return 'http://127.0.0.1:5000';
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return parsed.toString().replace(/\/+$/, '');
+    }
+    return 'http://127.0.0.1:5000';
+  } catch {
+    return 'http://127.0.0.1:5000';
+  }
+}
+
 function normalizeIndexer(item: Partial<IndexerConfig>, index: number): IndexerConfig {
   const protocol = item.protocol === 'torznab' ? 'torznab' : 'newznab';
   const priorityNum = Number(item.priority);
@@ -175,6 +218,12 @@ export function normalizeConfig(input: Partial<EngineConfig>): EngineConfig {
         username: typeof input.usenet?.nzbget?.username === 'string' ? input.usenet.nzbget.username.trim() : 'nzbget',
         password: typeof input.usenet?.nzbget?.password === 'string' ? input.usenet.nzbget.password : '',
         category: typeof input.usenet?.nzbget?.category === 'string' ? input.usenet.nzbget.category.trim() : 'vault',
+        videoSortEnabled:
+          input.usenet?.nzbget?.videoSortEnabled !== undefined
+            ? Boolean(input.usenet.nzbget.videoSortEnabled)
+            : true,
+        videoSortScript: sanitizeScriptName(input.usenet?.nzbget?.videoSortScript, 'VideoSort'),
+        videoSortDir: sanitizeOptionalLocalRootDir(input.usenet?.nzbget?.videoSortDir),
       },
     },
     torrent: {
@@ -200,6 +249,7 @@ export function normalizeConfig(input: Partial<EngineConfig>): EngineConfig {
           typeof input.torrent?.qbittorrent?.category === 'string'
             ? input.torrent.qbittorrent.category.trim()
             : 'vault',
+        downloadDir: sanitizeOptionalLocalRootDir(input.torrent?.qbittorrent?.downloadDir),
         minSeedRatio: Number.isFinite(minSeedRatio) && minSeedRatio >= 0 ? minSeedRatio : 1.5,
         minSeedTimeHours:
           Number.isFinite(minSeedTimeHours) && minSeedTimeHours >= 0 ? minSeedTimeHours : 72,
@@ -219,6 +269,20 @@ export function normalizeConfig(input: Partial<EngineConfig>): EngineConfig {
           : '',
     },
     apis: normalizeExternalApis(input.apis),
+    webhooks: normalizeWebhooks(input.webhooks),
+  };
+}
+
+function normalizeWebhooks(input?: Partial<WebhooksConfig>): WebhooksConfig {
+  const defaults = getDefaultWebhooks();
+  return {
+    enabled: input?.enabled !== undefined ? Boolean(input.enabled) : defaults.enabled,
+    secret: typeof input?.secret === 'string' ? input.secret.trim().slice(0, 128) : '',
+    autoTransferOnComplete:
+      input?.autoTransferOnComplete !== undefined
+        ? Boolean(input.autoTransferOnComplete)
+        : defaults.autoTransferOnComplete,
+    publicBaseUrl: sanitizeBaseUrl(input?.publicBaseUrl),
   };
 }
 
@@ -334,6 +398,9 @@ export function saveConfig(incoming: Partial<EngineConfig>): EngineConfig {
   if (next.apis.moviegasm.apiKey === SECRET_MASK) {
     next.apis.moviegasm.apiKey = current.apis.moviegasm.apiKey;
   }
+  if (next.webhooks.secret === SECRET_MASK) {
+    next.webhooks.secret = current.webhooks.secret;
+  }
 
   fs.writeFileSync(CONFIG_PATH, JSON.stringify(next, null, 2), 'utf-8');
   return next;
@@ -385,6 +452,10 @@ export function maskConfigSecrets(config: EngineConfig): EngineConfig {
         ...config.apis.moviegasm,
         apiKey: config.apis.moviegasm.apiKey ? SECRET_MASK : '',
       },
+    },
+    webhooks: {
+      ...config.webhooks,
+      secret: config.webhooks.secret ? SECRET_MASK : '',
     },
   };
 }

@@ -80,6 +80,14 @@ import type {
   QueueStatus,
 } from './src/types.ts';
 import { validateReleaseDownloadUrl } from './src/urlGuard.ts';
+import {
+  buildNzbgetWebhookScript,
+  buildQbitWebhookScript,
+  handleNzbgetCompletion,
+  handleQbittorrentCompletion,
+  isWebhookEnvSecretActive,
+  verifyWebhookRequest,
+} from './src/webhooks.ts';
 
 function parsePositiveId(raw: string): number | null {
   if (!/^\d+$/.test(raw)) return null;
@@ -103,6 +111,7 @@ async function createApp() {
 
   const app = express();
   app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: false, limit: '256kb' }));
 
   // ── Overview ────────────────────────────────────────────────────────────────
   app.get('/api/overview', (_req, res) => {
@@ -291,7 +300,10 @@ async function createApp() {
           const mb = (appended.meta.estimatedBytes / (1024 * 1024)).toFixed(1);
           clientId = String(appended.nzbId);
           status = 'downloading';
-          dispatchNote = `Dispatched ${appended.filename} to NZBGet [${appended.category}] (NZBID #${appended.nzbId} · ${appended.meta.fileCount} files, ${appended.meta.segmentCount} segments, ~${mb} MB).`;
+          const videoSortTag = appended.videoSortScript
+            ? ` · VideoSort (${appended.videoSortScript})`
+            : '';
+          dispatchNote = `Dispatched ${appended.filename} to NZBGet [${appended.category}${videoSortTag}] (NZBID #${appended.nzbId} · ${appended.meta.fileCount} files, ${appended.meta.segmentCount} segments, ~${mb} MB).`;
         } catch (err) {
           if (err instanceof NzbFetchValidationError) {
             logActivity({
@@ -477,7 +489,10 @@ async function createApp() {
         const mb = (appended.meta.estimatedBytes / (1024 * 1024)).toFixed(1);
         clientId = String(appended.nzbId);
         status = 'downloading';
-        note = `Re-submitted ${appended.filename} to NZBGet [${appended.category}, FORCE] (NZBID #${appended.nzbId} · ${appended.meta.fileCount} files, ~${mb} MB).`;
+        const videoSortTag = appended.videoSortScript
+          ? ` · VideoSort (${appended.videoSortScript})`
+          : '';
+        note = `Re-submitted ${appended.filename} to NZBGet [${appended.category}, FORCE${videoSortTag}] (NZBID #${appended.nzbId} · ${appended.meta.fileCount} files, ~${mb} MB).`;
       } catch (err) {
         if (err instanceof NzbFetchValidationError) {
           return res.status(422).json({
@@ -1066,6 +1081,129 @@ async function createApp() {
     return res.json(result);
   });
 
+  // ── Inbound Webhooks (NZBGet + VideoSort & qBittorrent) ────────────────────
+  app.post('/api/webhooks/nzbget', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const auth = verifyWebhookRequest(req, config);
+      if (!auth.ok) {
+        return res.status(auth.status ?? 401).json({ ok: false, error: auth.error });
+      }
+      const body =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const result = await handleNzbgetCompletion(body, config);
+      return res.status(result.statusCode).json(result);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'NZBGet webhook processing failed.',
+      });
+    }
+  });
+
+  app.post('/api/webhooks/qbittorrent', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const auth = verifyWebhookRequest(req, config);
+      if (!auth.ok) {
+        return res.status(auth.status ?? 401).json({ ok: false, error: auth.error });
+      }
+      const body =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const result = await handleQbittorrentCompletion(body, config);
+      return res.status(result.statusCode).json(result);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        error: err instanceof Error ? err.message : 'qBittorrent webhook processing failed.',
+      });
+    }
+  });
+
+  app.post('/api/webhooks/test', async (req, res) => {
+    try {
+      const config = loadConfig();
+      const body =
+        req.body && typeof req.body === 'object' ? (req.body as Record<string, unknown>) : {};
+      const client = body.client === 'qbittorrent' ? 'qbittorrent' : 'nzbget';
+
+      if (client === 'nzbget') {
+        const sortedRoot =
+          config.usenet.nzbget.videoSortDir?.trim() ||
+          path.posix.join(config.rclone.localStagingDir || './data/staging', 'usenet');
+        const result = await handleNzbgetCompletion(
+          {
+            nzbId: '9901',
+            nzbName: 'Severance.S02E05.2160p.ATVP.WEB-DL.DDP5.1.H.265-FLUX',
+            category: 'series',
+            status: 'SUCCESS/ALL',
+            directory: path.posix.join(
+              config.rclone.localStagingDir || './data/staging',
+              'usenet',
+              'Severance.S02E05.2160p.ATVP.WEB-DL'
+            ),
+            finalDir: path.posix.join(
+              sortedRoot,
+              'Severance',
+              'Season 02',
+              'Severance - S02E05.mkv'
+            ),
+            videoSorted: true,
+          },
+          config,
+          { isTest: true }
+        );
+        return res.json(result);
+      }
+
+      const torrentRoot =
+        config.torrent.qbittorrent.downloadDir?.trim() ||
+        path.posix.join(config.rclone.localStagingDir || './data/staging', 'torrents');
+      const result = await handleQbittorrentCompletion(
+        {
+          hash: 'a1b2c3d4e5f60718293a4b5c6d7e8f9012345678',
+          name: 'Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX',
+          category: 'movies',
+          contentPath: path.posix.join(
+            torrentRoot,
+            'Dune.Part.Two.2024.2160p.UHD.BluRay.REMUX'
+          ),
+          savePath: torrentRoot,
+          sizeBytes: 78_429_120_512,
+          ratio: 0.42,
+          seedingTime: 1800,
+        },
+        config,
+        { isTest: true }
+      );
+      return res.json(result);
+    } catch (err) {
+      return res.status(500).json({
+        ok: false,
+        message: err instanceof Error ? err.message : 'Webhook test failed.',
+      });
+    }
+  });
+
+  app.get('/api/webhooks/scripts/nzbget', (_req, res) => {
+    const config = loadConfig();
+    const script = buildNzbgetWebhookScript(
+      config.webhooks.publicBaseUrl,
+      config.usenet.nzbget.videoSortScript || 'VideoSort'
+    );
+    res.setHeader('Content-Type', 'text/x-python; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="VaultEngineWebhook.py"');
+    res.send(script);
+  });
+
+  app.get('/api/webhooks/scripts/qbittorrent', (_req, res) => {
+    const config = loadConfig();
+    const script = buildQbitWebhookScript(config.webhooks.publicBaseUrl);
+    res.setHeader('Content-Type', 'text/x-shellscript; charset=utf-8');
+    res.setHeader('Content-Disposition', 'attachment; filename="vault-qbit-complete.sh"');
+    res.send(script);
+  });
+
   // ── Configuration (./data/config.json) ──────────────────────────────────────
   app.get('/api/config', (_req, res) => {
     const config = loadConfig();
@@ -1074,6 +1212,7 @@ async function createApp() {
       configPath: './data/config.json',
       resolvedPath: path.basename(getConfigPath()),
       exampleConfig: maskConfigSecrets(getDefaultConfig()),
+      webhookEnvConfigured: isWebhookEnvSecretActive(),
     });
   });
 
